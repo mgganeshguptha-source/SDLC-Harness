@@ -116,18 +116,22 @@ on:
         type: string
       resume:
         description: >-
-          Continue a halted run from its working branch instead of starting over.
-          Checks out harness-wip/<feature_id>, keeps the phases that already
-          passed, and skips `init` so run-state.json survives. Use after fixing
-          code by hand. Leave false for a fresh run.
+          Continue a halted run instead of starting over. Checks out
+          harness-wip/<feature_id>, keeps the phases that already passed, and
+          takes the story, attachments and .harness/config.yaml from the base
+          branch — make every fix THERE, never on harness-wip. With
+          discard_code_on_resume: true (config default) a run that reached
+          coding redoes the code from the approved plan. Leave false for a
+          fresh run.
         required: false
         default: false
         type: boolean
       start_phase:
         description: >-
-          When resuming, the phase to re-enter at (e.g. code_review, coding,
-          unit_testing). Blank resumes where the run halted, which is what you
-          want after fixing code and wanting the same gate re-evaluated.
+          When resuming, the phase to re-enter at (e.g. context, coding).
+          Blank resumes where the run halted — or at coding when the code is
+          discarded (discard_code_on_resume: true). A phase after coding is
+          refused unless discard_code_on_resume is false on the base branch.
         required: false
         default: ""
         type: string
@@ -297,6 +301,33 @@ jobs:
           fetch-depth: 0
           ref: ${{ (inputs.resume && format('harness-wip/{0}', inputs.feature_id)) || (inputs.base != '' && inputs.base) || github.ref }}
 
+      # The run's base (story) branch, used by every later step. A fresh run
+      # takes the `base` input (blank = the "Use workflow from" branch) and
+      # `init` records it in run-state.json. A resume uses the recorded base
+      # when `base` is blank and REFUSES a different one: the story, its
+      # attachments and .harness/config.yaml are read from the base, and the
+      # code is discarded back to it (resume_basis.py).
+      - name: Resolve base branch
+        working-directory: service
+        env:
+          INPUT_BASE: ${{ inputs.base }}
+        run: |
+          RECORDED=""
+          if [ "${{ inputs.resume }}" = "true" ] && [ -f .harness/run-state.json ]; then
+            RECORDED=$(python3 -c "import json;print(json.load(open('.harness/run-state.json')).get('base_branch') or '')" 2>/dev/null || echo "")
+          fi
+          if [ -n "$RECORDED" ] && [ -n "$INPUT_BASE" ] && [ "$INPUT_BASE" != "$RECORDED" ]; then
+            echo "::error title=Different base::This run started on base '$RECORDED', but this resume was given base '$INPUT_BASE'. Resume with base '$RECORDED' (or leave base blank), or start a fresh run on '$INPUT_BASE'."
+            exit 1
+          fi
+          BASE="${INPUT_BASE:-${RECORDED:-${{ github.ref_name }}}}"
+          echo "HARNESS_RUN_BASE=$BASE" >> "$GITHUB_ENV"
+          if [ -n "$RECORDED" ]; then
+            echo "Base branch: $BASE (recorded when this run started)"
+          else
+            echo "Base branch: $BASE"
+          fi
+
       # A FRESH run force-pushes harness-wip/<feature> at its end, replacing
       # whatever was there. That is harmless when the branch holds only the
       # harness's own commits (a fresh run redoes that work), but the documented
@@ -312,7 +343,7 @@ jobs:
         run: |
           FEATURE="${{ inputs.feature_id }}"
           WIP="harness-wip/${FEATURE}"
-          BASE="${{ inputs.base != '' && inputs.base || github.ref_name }}"
+          BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
           REPO="${{ github.repository }}"
           if ! git rev-parse -q --verify "refs/remotes/origin/${WIP}" >/dev/null; then
             echo "No ${WIP} on ${REPO} — nothing to protect."
@@ -329,7 +360,7 @@ jobs:
           fi
           echo "Commits on ${WIP} not made by the harness:"
           echo "$MANUAL" | sed 's/^/  /'
-          MSG="Your earlier WIP branch had manual changes saved: branch '${WIP}' in ${REPO} (https://github.com/${REPO}/tree/${WIP}). If you meant to continue, run again and resume the earlier run by ticking the 'resume' checkbox when starting the workflow. Else, delete the WIP branch '${WIP}' manually before starting a fresh run."
+          MSG="Branch '${WIP}' in ${REPO} (https://github.com/${REPO}/tree/${WIP}) has commits not made by the harness. Changes belong on the base (story) branch, not on the working branch. If you meant to continue the earlier run, tick 'resume'. Else, delete '${WIP}' before starting a fresh run."
           echo "::error title=Manual changes on ${WIP}::${MSG}"
           {
             echo "### Fresh run stopped — manual changes on \`${WIP}\`"
@@ -357,6 +388,52 @@ jobs:
           echo "Resuming from harness-wip/${{ inputs.feature_id }}:"
           python3 -c "import json;d=json.load(open('.harness/run-state.json'));print('  mode:',d.get('mode') or 'build','| halted at:',d['current_phase'],'| completed:',d['completed_phases'])"
           echo "A resume keeps the mode the run was started in; the mode input is ignored."
+
+      # Before anything on the working branch changes, keep a copy of it. A
+      # resume may discard the run's code (discard_code_on_resume), and the
+      # branch is force-pushed at the end of the run. One backup per feature,
+      # replaced on every resume and deleted with the working branch on a clean
+      # success.
+      - name: Back up working branch (resume only)
+        if: inputs.resume
+        working-directory: service
+        run: |
+          BACKUP="harness-wip-backup/${{ inputs.feature_id }}"
+          if git push -q -f origin "HEAD:refs/heads/${BACKUP}"; then
+            echo "Working branch saved as ${BACKUP} ($(git rev-parse --short HEAD))."
+          else
+            echo "::error title=Backup failed::Could not push ${BACKUP}. The resume stops before changing anything; check that the token can push branches."
+            exit 1
+          fi
+
+      # The developer edits ONLY the base (story) branch. Take the files they
+      # own under .harness/ from there, over the working branch's copies, so a
+      # config fix never has to be made on harness-wip/<feature> as well.
+      # The story and attachments are refreshed by resume.py.
+      - name: Take developer-owned files from base (resume only)
+        if: inputs.resume
+        working-directory: service
+        run: |
+          BASE="${HARNESS_RUN_BASE}"
+          if ! git fetch -q origin "$BASE"; then
+            echo "::error title=Base not fetched::Could not fetch '$BASE'. A resume reads .harness/config.yaml from the base branch, so it cannot continue."
+            exit 1
+          fi
+          if [ -f .harness/config.yaml ]; then
+            cp .harness/config.yaml .harness/config.before-refresh.yaml
+          fi
+          if ! git show "origin/${BASE}:.harness/config.yaml" > .harness/config.yaml 2>/dev/null; then
+            echo "::error title=No config on base::'$BASE' has no .harness/config.yaml. Add it there, then resume."
+            exit 1
+          fi
+          echo ".harness/config.yaml taken from origin/${BASE}."
+          if git cat-file -e "origin/${BASE}:.harness/repo_list.yaml" 2>/dev/null; then
+            git show "origin/${BASE}:.harness/repo_list.yaml" > .harness/repo_list.yaml
+            echo ".harness/repo_list.yaml taken from origin/${BASE}."
+          elif [ -f .harness/repo_list.yaml ]; then
+            rm -f .harness/repo_list.yaml
+            echo ".harness/repo_list.yaml is not on origin/${BASE} — removed for this resume."
+          fi
 
       # --- 2. THIS engine repo -> ./engine ---
       # TOKEN REQUIRED. The engine repo is private/internal inside an org (the BCBSM
@@ -615,6 +692,8 @@ jobs:
           # Passed through env, not pasted into the script, so free text from
           # the form cannot become shell.
           TEST_TARGETS: ${{ inputs.mode == 'unit-test' && inputs.test_targets || '' }}
+          # Recorded in run-state.json so a resume uses the same base.
+          HARNESS_BASE_BRANCH: ${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}
         run: |
           export PYTHONPATH="$GITHUB_WORKSPACE/engine/harness"
           python run.py init \
@@ -629,12 +708,14 @@ jobs:
       # The story is refreshed from the BASE branch, where developers answer
       # clarifications: on a resume at context the edited story replaces the one
       # captured when the run started (otherwise the same questions come back).
+      # With discard_code_on_resume (default true) a run that reached coding
+      # re-enters at coding with its code put back to the base version.
       - name: Rewind state (resume only)
         if: ${{ inputs.resume }}
         working-directory: engine/harness
         run: |
           export PYTHONPATH="$GITHUB_WORKSPACE/engine/harness"
-          BASE="${{ inputs.base != '' && inputs.base || github.ref_name }}"
+          BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
           BASE_REF=""
           if git -C ../../service fetch -q origin "$BASE"; then
             BASE_REF="origin/$BASE"
@@ -647,6 +728,9 @@ jobs:
           fi
           if [ -n "$BASE_REF" ]; then
             ARGS+=(--base-ref "$BASE_REF")
+          fi
+          if [ -f ../../service/.harness/config.before-refresh.yaml ]; then
+            ARGS+=(--config-before ../../service/.harness/config.before-refresh.yaml)
           fi
           python resume.py "${ARGS[@]}"
 
@@ -689,7 +773,7 @@ jobs:
           HARNESS_CONFIRM_NO_PHI: ${{ inputs.confirm_no_phi }}
           # Branch the story is read from (and a resume re-reads it from) —
           # named in the clarification halt message.
-          HARNESS_BASE_BRANCH: ${{ inputs.base != '' && inputs.base || github.ref_name }}
+          HARNESS_BASE_BRANCH: ${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}
         run: |
           export PYTHONPATH="$GITHUB_WORKSPACE/engine/harness"
           python run.py autorun --repo ../../service
@@ -791,7 +875,8 @@ jobs:
           # validation without the context's acceptance criteria (PC-102,
           # 2026-11-02: "Context file not found"). The PR step excludes .harness/
           # and .github/story-context-files/, so none of this reaches the PR.
-          for f in .harness/prompt-steps.md .harness/design.md .harness/plan-skips.md; do
+          for f in .harness/prompt-steps.md .harness/design.md .harness/plan-skips.md \
+                   .harness/repo-instructions-snapshot.md; do
             if [ -f "$f" ]; then git add -f "$f"; fi
           done
           if [ -d .github/story-context-files ]; then
@@ -839,7 +924,7 @@ jobs:
         run: |
           set +e
           FEATURE="${{ inputs.feature_id }}"
-          PR_BASE="${{ inputs.base != '' && inputs.base || github.ref_name }}"
+          PR_BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
           if [ ! -d metrics ] && [ ! -d audit ]; then
             echo "No metrics or audit produced; nothing to publish."
             exit 0
@@ -928,7 +1013,7 @@ jobs:
           FEATURE="${{ inputs.feature_id }}"
           # PR targets the base dev branch the run was launched against (e.g.
           # PM_Sep), falling back to the triggering branch when base is blank.
-          PR_BASE="${{ inputs.base != '' && inputs.base || github.ref_name }}"
+          PR_BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
           # Run-scoped branch name. No outcome segment — this branch only exists
           # on success.
           # harness/<feature>/<actor>-<yyyymmdd>-<run_id>: who ran it, the UTC
@@ -1182,6 +1267,12 @@ jobs:
           git push origin --delete "$WIP_BRANCH" \
             && echo "::notice title=Working branch cleaned up::$WIP_BRANCH deleted (run done + PR raised)." \
             || echo "::notice title=Working branch delete skipped::$WIP_BRANCH (already gone or protected)."
+          BACKUP="harness-wip-backup/${FEATURE}"
+          if git ls-remote --exit-code --heads origin "$BACKUP" >/dev/null 2>&1; then
+            git push origin --delete "$BACKUP" \
+              && echo "$BACKUP deleted." \
+              || echo "::notice title=Backup branch delete skipped::$BACKUP"
+          fi
 
       # --- 10. tell the human how to continue when the run halted ---
       - name: Explain how to resume (halt only)
@@ -1191,9 +1282,9 @@ jobs:
           # that does not build cannot be fixed on the working branch, so that
           # halt gets its own instruction instead of the resume one.
           GATE=$(python3 -c "import json; print(json.load(open('service/.harness/run-state.json')).get('halt_gate') or '')" 2>/dev/null || echo "")
-          BASE="${{ inputs.base != '' && inputs.base || github.ref_name }}"
+          BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
           if [ "$GATE" = "baseline_build" ]; then
             echo "::notice title=How to continue::The code on '$BASE' does not build before any change by the harness, so no AI phase ran and there is nothing to resume. Fix the build on '$BASE', then start a FRESH run (resume=false)."
             exit 0
           fi
-          echo "::notice title=How to resume::This run halted. Fix the code on harness-wip/${{ inputs.feature_id }}, push, then re-run this workflow with resume=true. The phases that already passed will not re-run. If it halted on clarification questions, answer them in the story file on branch '$BASE' (this run's base) instead, then resume with the same base; the resume re-reads the story from there."
+          echo "::notice title=How to resume::This run halted. Make every change on branch '$BASE' (this run's base) only — the story, its attachments, .harness/config.yaml — never on harness-wip/${{ inputs.feature_id }}. Then re-run this workflow with resume=true (base blank or '$BASE'). The phases that already passed will not re-run. With discard_code_on_resume: true (the default) a run that reached coding redoes the code from the approved plan; the previous working branch is kept as harness-wip-backup/${{ inputs.feature_id }}."

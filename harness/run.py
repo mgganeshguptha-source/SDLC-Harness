@@ -59,6 +59,16 @@ def cmd_init(args):
               f"(got '{mode}').")
         sys.exit(1)
 
+    # A config.yaml that does not parse would otherwise run on the built-in
+    # defaults (resume_basis.config_yaml_problem). Stop here with the line.
+    from resume_basis import config_yaml_problem
+    _cfg_problem = config_yaml_problem(hd)
+    if _cfg_problem:
+        print(f"::error title=Config file::{_cfg_problem}")
+        print(f"  [harness] HALTED before any build or model call: {_cfg_problem}")
+        print("  Fix .harness/config.yaml on the base (story) branch, then start the run again.")
+        sys.exit(1)
+
     # UNIT-TEST MODE: tests for existing code (unit_test_mode.py). No story is
     # needed and no other repo is read; what to test comes from the workflow's
     # test_targets input or the repo's `unit_test:` config. Checked here, before
@@ -106,6 +116,8 @@ def cmd_init(args):
     from datetime import datetime, timezone
     run.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     run.actor = os.environ.get("GITHUB_ACTOR")
+    from resume_basis import stamp as _stamp_basis
+    _stamp_basis(run, hd, os.environ.get("HARNESS_BASE_BRANCH"))
     run.save(hd)
 
     # Keep harness working files out of merged branches: add any missing
@@ -153,6 +165,8 @@ def _init_unit_test(args, repo: Path, hd: Path) -> None:
                      "min_coverage": s.min_coverage, "metric": s.coverage_metric}
     run.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     run.actor = os.environ.get("GITHUB_ACTOR")
+    from resume_basis import stamp as _stamp_basis
+    _stamp_basis(run, hd, os.environ.get("HARNESS_BASE_BRANCH"))
     run.save(hd)
     try:
         if cfg.manage_gitignore:

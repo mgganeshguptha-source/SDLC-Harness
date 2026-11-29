@@ -399,9 +399,9 @@ class StateMachine:
                 _hint = {
                     "coverage": ("The coverage gate was the last to send work back. Ways "
                                  "forward:\n"
-                                 "      1. Add the missing tests by hand on "
-                                 f"harness-wip/{run.feature_id}, push, then resume from "
-                                 "'unit_testing'.\n"
+                                 "      1. Resume with discard_code_on_resume: false and "
+                                 "start_phase 'unit_testing' (set on the story branch) "
+                                 "to keep the code and retry the tests.\n"
                                  "      2. If the uncovered lines are not meaningfully "
                                  "testable (config classes, data holders, defensive "
                                  "branches), lower min_coverage in the SERVICE repo's "
@@ -409,12 +409,12 @@ class StateMachine:
                                  "      3. Resume from 'unit_testing' for a fresh set of "
                                  "attempts. Weakest option: same inputs, different sample.\n"),
                     "code_review": ("The reviewer kept requesting changes. Read "
-                                    ".harness/review.md, fix the code by hand on "
-                                    f"harness-wip/{run.feature_id}, then resume from "
-                                    "'code_review'.\n"),
-                    "test_build": ("The build kept failing. Read the failure tail above, "
-                                   f"fix it on harness-wip/{run.feature_id}, then resume "
-                                   "from the phase that owns it.\n"),
+                                    ".harness/review.md. Resume to redo the code from "
+                                    "the plan, or correct the story on its branch and "
+                                    "resume from 'context'.\n"),
+                    "test_build": ("The build kept failing. Read the failure tail above. "
+                                   "Fix any config on the story branch, then resume — "
+                                   "the code is redone from the plan.\n"),
                 }.get(_last.split(":")[0].strip().lower() if _last else "", "")
                 if _hint:
                     self.log("    " + _hint)
@@ -812,10 +812,8 @@ class StateMachine:
                             "  A fix must not reshape the contract to make tests pass — that\n"
                             "  is the tests (or the fix) being wrong, and a human must decide.\n"
                             "  Ways forward:\n"
-                            f"    1. On harness-wip/{run.feature_id}, restore the contract file(s)\n"
-                            "       (git diff shows the change), fix whichever side is wrong —\n"
-                            "       usually a test that asks for behaviour the story does not —\n"
-                            "       push, then resume.\n"
+                            "    1. Resume: with discard_code_on_resume: true the code\n"
+                            "       (contract change included) is redone from the plan.\n"
                             "    2. If the story really needs a different contract, correct the\n"
                             "       story on its branch and start a fresh run.\n"
                             "  ===============================================================\n"
@@ -1058,8 +1056,7 @@ class StateMachine:
                 elif _low.startswith("attachment:"):
                     _action = ("A story attachment could not be sent to this phase's "
                                "model — see the Error line. Fix the model choice or the "
-                               "attachments (config.yaml on harness-wip/<feature_id> "
-                               "for a resume), then resume.")
+                               "attachments on the story branch, then resume.")
                 else:
                     _action = ("Read the '[diag] ERROR EVENT' / 'SDK exception' lines "
                                "above for the cause.")
@@ -1089,6 +1086,15 @@ class StateMachine:
         if code in (ExitCode.OK, ExitCode.AWAITING_APPROVAL):
             if phase.id not in run.completed_phases:
                 run.completed_phases.append(phase.id)
+            # Keep what repo_instructions wrote: documentation edits the same
+            # file later, and a resume that discards the code must be able to
+            # give back this phase's output (resume_basis.discard_code).
+            if phase.id == "repo_instructions":
+                try:
+                    from resume_basis import snapshot_repo_instructions
+                    snapshot_repo_instructions(self.repo_root)
+                except Exception as _e:
+                    self.log(f"  [repo_instructions] snapshot skipped ({_e!r})")
 
             # ---- CONTEXT GATE (clarifications + feasibility) ----
             # One scan, two markers, one halt path:
@@ -1171,9 +1177,8 @@ class StateMachine:
                     self.log(
                         f"    Answer each question in {_sp} {_where} — preferably as "
                         f"a new acceptance criterion — then re-run with resume=true "
-                        f"and the SAME base. The resume re-reads the story from that "
-                        f"branch; .harness/config.yaml is read from the working "
-                        f"branch (harness-wip/<feature>), not from base.")
+                        f"and the SAME base. The resume re-reads the story and "
+                        f".harness/config.yaml from that branch.")
                     try:
                         from state import current_run_id
                         run.clarification_log.append({
@@ -1651,9 +1656,9 @@ class StateMachine:
                             "  The tests that DO exist are green; only the coverage "
                             "threshold blocks the PR.\n"
                             "  Ways forward:\n"
-                            "    1. Add the missing tests by hand:\n"
-                            f"         git checkout harness-wip/{run.feature_id}\n"
-                            "       write the tests, push, then re-run with resume=true.\n"
+                            "    1. Keep the code and retry the tests: set\n"
+                            "       discard_code_on_resume: false on the story branch and\n"
+                            "       resume with start_phase 'unit_testing'.\n"
                             "    2. If the uncovered lines are not meaningfully testable "
                             "(Spring @Configuration classes, data holders, defensive "
                             "branches), lower min_coverage in the SERVICE repo's "
@@ -1869,10 +1874,9 @@ class StateMachine:
             f"  '{cfg.validation_loopback_phase}': changing production code to fit tests\n"
             "  that may be wrong is how a contract gets bent.\n"
             "  Ways forward:\n"
-            f"    1. On harness-wip/{run.feature_id}, read the failing tests against the\n"
-            "       story. If a test is wrong (asks for behaviour the story does not,\n"
-            "       or forces an impossible value), fix or delete it; if the production\n"
-            "       code is wrong, fix that. Push, then resume.\n"
+            "    1. Read the failing tests against the story. If the story is\n"
+            "       unclear about the behaviour they test, clarify it on its branch\n"
+            "       and resume from 'context'.\n"
             "    2. Resume as is for one more automatic attempt — weakest option.\n"
             "  ========================================================\n"
         )
@@ -1984,7 +1988,7 @@ class StateMachine:
                "  Fix .harness/repo_list.yaml if the repo or branch is wrong. Check the\n"
                "  token can read the repo if access failed.\n"
                "    Fresh run : fix the file on the story branch.\n"
-               f"    Resume    : fix it on harness-wip/{run.feature_id}, resume=true.\n"
+               "    Resume    : fix the file on the story branch, resume=true.\n"
                "  ========================================================\n")
         self.log(msg)
         run.status = "halted"

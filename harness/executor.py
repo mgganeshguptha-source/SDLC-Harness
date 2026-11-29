@@ -151,8 +151,8 @@ class PhaseExecutor:
             f"  It also did not explain them in {PLAN_SKIPS_FILE}.\n"
             "  Read the coding output above for what stopped it (a refused write,\n"
             "  a missing dependency, a plan the code cannot follow). Then either\n"
-            f"  add the files by hand on harness-wip/{run.feature_id} and resume\n"
-            "  from 'code_review', or correct the story and start a fresh run.\n"
+            "  resume (the code is redone from the plan when discard_code_on_resume\n"
+            "  is true), or correct the story on its branch and start a fresh run.\n"
             "  The change has NOT advanced to review.\n"
             "  =======================================================\n"
         )

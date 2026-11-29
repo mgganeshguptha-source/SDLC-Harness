@@ -477,8 +477,7 @@ _HINTS = {
         "           fix this. Change test_command in the service's\n"
         "           .harness/config.yaml to a configuration angular.json has (or\n"
         "           drop --configuration to use the defaults), on the story branch\n"
-        "           AND on harness-wip/<feature> (a resume reads config from there),\n"
-        "           then resume."),
+        "           (a resume reads config from there), then resume."),
     "angular_cli": (
         "The Angular CLI stopped with an unhandled exception before building\n"
         "           (see the output tail). This is the CLI or workspace setup —\n"
@@ -535,8 +534,7 @@ _HINTS = {
         "           names the package and the peer range it expects. Fix one of:\n"
         "             - install the way the developers do: add --legacy-peer-deps\n"
         "               (or --force) to the npm install in test_command in\n"
-        "               .harness/config.yaml — on the harness-wip/<feature> branch\n"
-        "               for a resume, and on the base branch for later runs;\n"
+        "               .harness/config.yaml on the story (base) branch;\n"
         "             - or upgrade the package to a version that supports this\n"
         "               framework version (a team decision);\n"
         "             - or commit a package-lock.json / an .npmrc with\n"
@@ -569,16 +567,16 @@ _HINTS = {
         "           (use the same npm install as test_command). --no-install makes\n"
         "           npx fail at once instead of downloading an unrelated package of\n"
         "           the same name. Fix compile_command / test_command in\n"
-        "           .harness/config.yaml on harness-wip/<feature> (a resume reads\n"
-        "           config from there) and on the base branch, then resume."),
+        "           .harness/config.yaml on the story (base) branch — a resume\n"
+        "           reads config from there — then resume."),
     "compile_unattributable": (
         "The compile check failed, but its output names no source file and no\n"
         "           compile error, so the code 'coding' wrote cannot be shown to be\n"
         "           the cause. The harness halted instead of sending 'coding' back to\n"
         "           guess. Read the tail above: usually compile_command cannot run as\n"
         "           written (packages not installed, wrong directory, wrong tool).\n"
-        "           Run compile_command by hand on harness-wip/<feature>, fix it in\n"
-        "           .harness/config.yaml there and on the base branch, then resume."),
+        "           Run compile_command by hand on the story branch, fix it in\n"
+        "           .harness/config.yaml there, then resume."),
     "browser": (
         "The test browser (headless Chrome) could not start, so no spec ran.\n"
         "           No phase can fix this. On a GitHub-hosted runner Chrome is\n"
