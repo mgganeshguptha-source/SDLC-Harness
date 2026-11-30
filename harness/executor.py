@@ -484,26 +484,51 @@ class PhaseExecutor:
                 # either way: two classes with the same name at different paths, after
                 # which the reviewer and test author reason over contradictory versions
                 # of the same type. Check the symptom, not just one of its causes.
-                from execution_record import find_duplicate_classes, _rel_to_repo as _r
+                from execution_record import (find_duplicate_classes,
+                                              source_files_on_ref,
+                                              _rel_to_repo as _r)
                 touched = [_r(w, self.repo_root) for w in result.attempted_writes]
+                # Baseline = the base branch (what existed before the RUN). Only
+                # if it cannot be read, fall back to the pre-phase snapshot.
+                _roots = self._source_roots()
+                _dup_base = None
+                try:
+                    from handoff import base_ref_from_env
+                    _ref = base_ref_from_env()
+                    if not _ref and getattr(run, "base_branch", ""):
+                        _b = run.base_branch.strip()
+                        _ref = _b if _b.startswith("origin/") else f"origin/{_b}"
+                    _dup_base = source_files_on_ref(self.repo_root, _ref, _roots)
+                except Exception:
+                    _dup_base = None
+                if _dup_base is None:
+                    self.log("  [harness] duplicate-class baseline: base branch not "
+                             "readable — using the pre-phase snapshot")
+                    _dup_base = set(_pre_existing_sources)
                 dupes = find_duplicate_classes(self.repo_root, touched,
-                                               source_roots=self._source_roots())
+                                               source_roots=_roots,
+                                               baseline=_dup_base)
                 if dupes:
                     self.log("  ! SCOPE VIOLATION — DUPLICATE CLASS(ES): the same class "
                              "name now exists at more than one path:")
+                    def _tag(p):
+                        return "   (NEW in this run)" if p not in _dup_base else ""
                     for name, paths in dupes.items():
                         self.log(f"      {name}:")
                         for p in paths:
-                            self.log(f"        - {p}")
+                            self.log(f"        - {p}{_tag(p)}")
                     run.last_feedback = (
                         "SCOPE VIOLATION — you have created DUPLICATE CLASSES. The same "
-                        "class name now exists at more than one path:\n"
-                        + "\n".join(f"  {n}:\n" + "\n".join(f"    - {p}" for p in ps)
+                        "class name now exists at more than one path (paths marked NEW "
+                        "did not exist on the base branch; the others are existing "
+                        "classes — do NOT delete them):\n"
+                        + "\n".join(f"  {n}:\n" + "\n".join(f"    - {p}{_tag(p)}"
+                                                            for p in ps)
                                     for n, ps in dupes.items())
                         + "\n\nThis is never correct. Every downstream phase (code review, "
                           "unit testing) will reason over contradictory versions of the same "
-                          "type. Delete the duplicate you introduced and make the change in "
-                          "the ONE class that already existed. Do not create a parallel class "
+                          "type. Delete only the NEW path you introduced and make the change "
+                          "in the class that already existed. Do not create a parallel class "
                           "hierarchy to work around a build failure."
                     )
                     return ExitCode.SCOPE_VIOLATION
