@@ -156,8 +156,8 @@ max_coverage_retries: 2
 
 # --- unit-test mode (workflow mode: unit-test) ---
 # Read ONLY by a run started with mode: unit-test — tests for EXISTING code, no
-# story. The workflow's test_targets input, when filled, replaces scope /
-# packages / classes for that run. Production code is never changed.
+# story. This block is the only place that says what to test (the caller
+# workflow template has no test_targets input). Production code is never changed.
 unit_test:
   scope: repo                  # repo | packages | classes
   packages: []                 # scope: packages = folders, e.g. [src/app/claims]
