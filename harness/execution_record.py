@@ -238,8 +238,34 @@ def snapshot_source_files(repo_root: Path,
     return seen
 
 
+def source_files_on_ref(repo_root: Path, ref: str,
+                        source_roots: tuple = ("src/main/",)) -> set | None:
+    """Repo-relative production source paths as they are on git `ref` (the run's
+    base branch), without touching the working tree. None when the ref cannot be
+    read (not fetched, no git) — the caller then falls back to a local snapshot.
+
+    The duplicate-class check needs THIS baseline, not the pre-phase snapshot:
+    after a loop-back, the snapshot already holds a duplicate an earlier attempt
+    created, and lacks an original file an earlier attempt deleted."""
+    if not ref:
+        return None
+    import subprocess
+    roots = [r.rstrip("/") + "/" for r in source_roots if r]
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-tree", "-r", "--name-only", ref,
+             "--", *(roots or ["."])],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    return {_norm(l) for l in res.stdout.splitlines() if l.strip()}
+
+
 def find_duplicate_classes(repo_root: Path, of_interest: list,
-                           source_roots: tuple = ("src/main/",)) -> dict:
+                           source_roots: tuple = ("src/main/",),
+                           baseline: set | None = None) -> dict:
     """Detect the SAME class name existing at more than one path.
 
     The scope gate above only catches coding writing files the PLAN did not
@@ -254,6 +280,14 @@ def find_duplicate_classes(repo_root: Path, of_interest: list,
     `of_interest`: repo-relative paths the phase touched. We only flag duplicates
     involving a class this phase actually wrote — pre-existing duplicates in a repo
     are the repo's business, not ours.
+
+    `baseline`: repo-relative paths that existed before the run (the base branch;
+    see source_files_on_ref). When given, a duplicated name is flagged only if at
+    least one of its paths is NOT in the baseline — i.e. the run added a new path
+    for that name. Without it, a repo that already has same-named classes by
+    design (one FirstNameAttrBuilder per SSO vendor package) was flagged as soon
+    as the phase edited or deleted one of them (OP014-22228, 2026-11-30), and the
+    feedback then pushed the model to delete an existing production class.
 
     Returns {class_name: [path, path, ...]} for duplicated names only.
     """
@@ -279,8 +313,15 @@ def find_duplicate_classes(repo_root: Path, of_interest: list,
 
     touched_names = {(Path(_norm(t)).name[:-3] if _norm(t).endswith(".ts")
                       else Path(_norm(t)).stem) for t in of_interest}
-    return {name: sorted(paths) for name, paths in by_name.items()
-            if len(paths) > 1 and name in touched_names}
+    out = {}
+    for name, paths in by_name.items():
+        paths = sorted(set(paths))
+        if len(paths) < 2 or name not in touched_names:
+            continue
+        if baseline is not None and all(p in baseline for p in paths):
+            continue  # every copy pre-dates the run: the repo's design, not ours
+        out[name] = paths
+    return out
 
 
 def stamp_approval(plan_file: Path, approved: bool, feedback: str = "") -> None:
