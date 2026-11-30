@@ -155,6 +155,32 @@ coverage gate → `code_review` (of the tests) → `raise_pr`.
   never repaired. Build mode has no repair: an edit there to an
   already-failing test is kept (the story may need it) and marked in the PR.
 
+### Resuming a halted run
+
+One rule for developers: **make every change on the story (base) branch** — the
+story, its attachments, `.harness/config.yaml`, and any code a halt asks for.
+Never commit to `harness-wip/<feature>`; it belongs to the harness.
+
+On `resume=true` the workflow:
+
+1. Uses the base branch recorded when the run started (`base` may be left blank;
+   a different `base` is refused).
+2. Saves the working branch as `harness-wip-backup/<feature>` (one per feature,
+   replaced each resume, deleted with the working branch on a clean success).
+3. Takes `.harness/config.yaml` and `.harness/repo_list.yaml` from the base
+   branch. The log lists every setting that changed since the last attempt and
+   warns about changes that only affect phases this resume will not redo. A
+   config that does not parse stops the run with its line number (fresh runs
+   too), instead of running on the built-in defaults.
+4. With `discard_code_on_resume: true` (the default), a run that reached
+   `coding` re-enters at `coding` on a tree rebuilt from the **current tip** of
+   the base branch, so a fix pushed there is included. Context, design and the
+   approved plan are kept; only the code is redone.
+   `.github/copilot-instructions.md` goes back to what `repo_instructions` wrote.
+   A `start_phase` after `coding` is refused while this is on — set
+   `discard_code_on_resume: false` on the base branch to keep the code and, for
+   example, retry only `unit_testing`.
+
 ### Answering clarifications, and learning from the answers
 
 - **Answer in the story, then resume.** When the context gate halts on
@@ -314,6 +340,8 @@ always current and are never copied into the service repo.
 ### Branches created per run
 
 - `harness-wip/<feature>` — resume point, force-pushed as the run progresses
+- `harness-wip-backup/<feature>` — the working branch as it was before the last
+  resume; deleted with the working branch on a clean success
 - `harness-audit/<feature>/<date>-<outcome>-<run_id>` — the audit trail
 - `harness-metrics` — accumulates one metrics record per run
 - `harness/<feature>/<date>-<run_id>` — the branch the pull request is opened from
@@ -416,7 +444,7 @@ State these openly.
 
 - **A story needing a new dependency halts.** No phase may write `pom.xml`. The
   coding phase declares `.harness/blocked.md` and the run stops with instructions
-  to add the dependency by hand and resume. Deliberate, but a real constraint.
+  to add the dependency on the base branch and resume. Deliberate, but a real constraint.
 - **Already-failing tests are itemised for Maven only.** The baseline check reads
   surefire/failsafe XML reports. A build that writes none (Angular/Karma, Gradle)
   cannot say which tests fail, so a failing base build halts there. A test that

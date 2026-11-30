@@ -35,10 +35,12 @@ on:
         default: ""
         type: string
       resume:
-        description: "Continue a halted run from harness-wip/<feature_id>. Use this after answering clarification questions too: the story is re-read from the story branch."
-        # NOTE: a resume reads .harness/config.yaml from harness-wip/<feature_id>,
-        # not from the story branch — put a config fix on BOTH branches. A resume
-        # also re-runs the AI phase it halted in before the build gate runs.
+        description: "Continue a halted run. Make every fix on the story branch only (story, attachments, .harness/config.yaml) — never on harness-wip/<feature_id>."
+        # A resume takes the story, attachments and .harness/config.yaml from the
+        # story branch. With discard_code_on_resume: true (config default) a run
+        # that halted at coding or later re-enters at coding and redoes the code
+        # from the approved plan; set it false on the story branch to keep the
+        # code and re-enter where the run halted.
         required: false
         default: false
         type: boolean
@@ -52,7 +54,8 @@ on:
         required: true
         default: false
         type: boolean
-#      start_phase:
+#      start_phase:   # not exposed: a resume re-enters where the run halted
+#                     # (or at coding when the code is discarded)
 #        description: "Resume only — phase to re-enter at. Blank = where it halted."
 #        required: false
 #        default: ""

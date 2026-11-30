@@ -17,9 +17,15 @@ human's fix might no longer even apply.
 
 WHAT RESUMING MEANS
 The working branch (harness-wip/<feature>) carries the source the agent wrote,
-.harness/run-state.json, and the artifacts. A human fixes the code on that branch
-and pushes. Re-running with resume=true checks that branch out and calls this
-module, which rewinds the state to the requested phase and hands back to autorun.
+.harness/run-state.json, and the artifacts. It belongs to the harness: a
+developer edits ONLY the story (base) branch — the story, its attachments and
+.harness/config.yaml (see resume_basis.py). Re-running with resume=true checks
+the working branch out, takes the developer-owned files from the base branch,
+and calls this module, which rewinds the state and hands back to autorun.
+
+With discard_code_on_resume: true (the default) a run that reached coding
+re-enters at coding with the code it wrote put back to the base version, so a
+bad attempt is redone from the approved plan instead of fixed by hand.
 
 WHY THE COUNTERS MUST BE RESET
 A run halts at code_review precisely because review_attempts hit its cap. Resuming
@@ -189,7 +195,7 @@ def refresh_attachments(run: RunState, repo: Path, base_ref: str, cfg, log=print
     """Bring the story's attachments folder in line with the base branch.
 
     Like the story, attachments are added and changed by the developer on the
-    BASE (story) branch, while a resume runs on harness-wip/<feature>, which
+    BASE (story) branch, while a resume runs on the working branch, which
     only has them as they were when the run started. Replace the folder with
     the base branch's copy (or remove it when the base no longer has one).
     Never fails the resume; the input guard re-checks whatever is there.
@@ -231,12 +237,16 @@ def main(argv=None) -> int:
                     help="Path to the service repo (the one holding .harness/)")
     ap.add_argument("--phase", default=None,
                     help="Phase id to re-enter at. Defaults to where the run "
-                         "halted, which is the common case after a human fixes "
-                         "code and wants the same gate re-evaluated.")
+                         "halted (or to coding when discard_code_on_resume "
+                         "discards the code).")
     ap.add_argument("--base-ref", default=None,
-                    help="Git ref holding the current story, e.g. origin/PM_Sep. "
-                         "When given, the story is refreshed from it (see "
-                         "refresh_story).")
+                    help="Git ref of the base (story) branch, e.g. origin/PM_Sep. "
+                         "The story and attachments are refreshed from it, and "
+                         "the code is discarded back to it.")
+    ap.add_argument("--config-before", default=None,
+                    help="The working branch's config.yaml before the workflow "
+                         "replaced it with the base copy; used to report changes "
+                         "for runs that recorded no config snapshot.")
     args = ap.parse_args(argv)
 
     repo = Path(args.repo).resolve()
@@ -253,18 +263,80 @@ def main(argv=None) -> int:
     print(f"  [resume] loaded state: feature={run.feature_id!r} "
           f"status={run.status!r} halted_at={run.current_phase!r}")
 
-    target = args.phase or run.current_phase
+    # The config now comes from the base branch: a broken file must stop the
+    # resume, not run it on the built-in defaults.
+    from resume_basis import (config_yaml_problem, discard_code, read_config_dict,
+                              report_config_changes)
+    problem = config_yaml_problem(harness_dir)
+    if problem:
+        print(f"::error title=Config file::{problem}")
+        print(f"  [resume] HALTED: {problem}. Fix .harness/config.yaml on the base "
+              f"(story) branch, then resume again.")
+        return 2
+    from config import HarnessConfig
+    cfg = HarnessConfig.load(harness_dir)
+
+    mode = (getattr(run, "mode", None) or "build")
+    ids = _phase_ids(run)
+    code_phase = ("unit_testing" if mode == "unit-test"
+                  else "coding" if "coding" in ids else None)
+    halted = run.current_phase
+    target = args.phase or halted
+    do_discard = False
+    if cfg.discard_code_on_resume and code_phase:
+        ci = _phase_index(code_phase, run)
+        if _phase_index(target, run) > ci:
+            if args.phase:
+                msg = (f"start_phase '{args.phase}' is after '{code_phase}', but "
+                       f"discard_code_on_resume is true, so the code would be "
+                       f"discarded and '{code_phase}' must run again. To keep the "
+                       f"code and resume at '{args.phase}', set "
+                       f"discard_code_on_resume: false in .harness/config.yaml on "
+                       f"the base branch. Otherwise leave start_phase blank.")
+                print(f"::error title=Resume refused::{msg}")
+                print(f"  [resume] {msg}")
+                return 2
+            print(f"  [resume] halted at '{halted}', after '{code_phase}': "
+                  f"discard_code_on_resume is true, so the code is redone from "
+                  f"the approved plan — re-entering at '{code_phase}'")
+            target = code_phase
+        do_discard = (_phase_index(halted, run) >= ci
+                      or code_phase in (run.completed_phases or []))
+        if do_discard and not args.base_ref:
+            print("::error title=Resume refused::The base branch could not be "
+                  "fetched, so the code cannot be discarded back to it.")
+            print("  [resume] HALTED: no base ref to discard the code against.")
+            return 2
+        if not do_discard:
+            print(f"  [resume] '{code_phase}' has not run yet — no code to discard")
+    elif code_phase:
+        print("  [resume] discard_code_on_resume is false — the code on the "
+              "working branch is kept as it is")
+
     rewind(run, target)
-    if args.base_ref and (getattr(run, "mode", None) or "") == "unit-test":
+
+    if args.base_ref:
+        before = read_config_dict(Path(args.config_before)) if args.config_before else None
+        report_config_changes(run, harness_dir, args.base_ref, run.completed_phases,
+                              fallback_old=before)
+    if args.base_ref and mode == "unit-test":
         # Unit-test runs have no story to refresh: the batch and the task text
         # were fixed when the run started, and the shared story file belongs to
         # some other story.
         print("  [resume] unit-test run — task and batch kept as started")
     elif args.base_ref:
-        from config import HarnessConfig
-        _cfg = HarnessConfig.load(harness_dir)
-        refresh_story(run, repo, args.base_ref, _cfg.story_file)
-        refresh_attachments(run, repo, args.base_ref, _cfg)
+        refresh_story(run, repo, args.base_ref, cfg.story_file)
+        refresh_attachments(run, repo, args.base_ref, cfg)
+
+    if do_discard:
+        try:
+            discard_code(run, repo, args.base_ref, cfg)
+        except Exception as e:
+            print(f"::error title=Discard failed::{e}")
+            print(f"  [resume] HALTED: the code could not be discarded ({e}). "
+                  f"Nothing was changed on the working branch's commit; "
+                  f"harness-wip-backup/{run.feature_id} holds it.")
+            return 2
     run.save(harness_dir)
     print(f"  [resume] state saved — autorun will start at '{run.current_phase}'")
     return 0

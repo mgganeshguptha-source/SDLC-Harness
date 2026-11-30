@@ -637,6 +637,15 @@ class HarnessConfig:
     attachment_max_total_mb: float = 25.0
     attachment_max_images: int = 10
 
+    # ---- resume (resume_basis.py) ----
+    # A resume of a run that reached coding re-enters at coding with every
+    # source file the run changed put back to the base version; context, design
+    # and the approved plan are kept. Read from the BASE branch (a resume copies
+    # config.yaml from there), so it can be switched off for one resume — e.g.
+    # to re-run only unit_testing on code that is fine — by setting it false on
+    # the base branch and choosing start_phase.
+    discard_code_on_resume: bool = True
+
     @classmethod
     def load(cls, harness_dir: Path, repo_root: Path | None = None) -> "HarnessConfig":
         p = harness_dir / "config.yaml"
@@ -714,6 +723,8 @@ class HarnessConfig:
                               if data.get("knowledge_phases") is not None
                               else cls().knowledge_phases),
             knowledge_max_chars=int(data.get("knowledge_max_chars", cls.knowledge_max_chars)),
+            discard_code_on_resume=bool(data.get("discard_code_on_resume",
+                                                 cls.discard_code_on_resume)),
             manage_copilot_instructions=bool(data.get("manage_copilot_instructions",
                                                       cls.manage_copilot_instructions)),
             manage_gitignore=bool(data.get("manage_gitignore", cls.manage_gitignore)),

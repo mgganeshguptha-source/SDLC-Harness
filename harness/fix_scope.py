@@ -123,10 +123,10 @@ def halt_message(phase_id: str, feature_id: str, blocked: list, reverted: bool,
         + "  Files this run had changed before this pass:\n"
         + ("".join(f"    - {a}\n" for a in allowed_before[:20]) or "    (none)\n")
         + "  Ways forward:\n"
-        f"    1. The edit is right: make it by hand on harness-wip/{feature_id}\n"
-        f"       (git apply the patch), push, then resume.\n"
+        "    1. The edit is right: the story needs it — say so in the story on its\n"
+        "       branch, then resume from 'context' or start a fresh run.\n"
         "    2. The failing test is wrong, or has nothing to do with the story:\n"
-        f"       fix or remove it on harness-wip/{feature_id}, push, then resume.\n"
+        "       fix it on the story (base) branch, then resume.\n"
         "    3. The story really needs these files: say so in the story and start\n"
         "       a fresh run, so the plan lists them.\n"
         "  ===========================================================\n")

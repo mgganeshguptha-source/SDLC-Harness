@@ -165,6 +165,17 @@ class RunState:
     # "mixed" (both across phases), or None (nothing reported).
     cost_source: Optional[str] = None
 
+    # --- what this run started from (resume_basis.py) ---
+    # The base (story) branch, recorded at init. A resume with a blank `base`
+    # uses it; a resume with a different base is refused.
+    base_branch: str = ""
+    # .harness/config.yaml as the last attempt read it, so a resume can log
+    # which settings changed on the base branch since then.
+    config_snapshot: dict = field(default_factory=dict)
+    # One entry per resume that discarded the run's code:
+    #   {"run_id", "base_commit", "restored": n, "deleted": n}
+    code_discards: list = field(default_factory=list)
+
     # ---- persistence ----
     def save(self, harness_dir: Path) -> None:
         p = harness_dir / "run-state.json"
