@@ -112,9 +112,11 @@ if present, is passed to the test author as task notes.
 Flow: **baseline build + coverage before** (no AI) → `unit_testing` → build +
 coverage gate → `code_review` (of the tests) → `raise_pr`.
 
-- **What to test** — the workflow's `test_targets` input (packages, classes or
-  repo-relative paths, comma separated) or, when blank, the `unit_test:` block in
-  `.harness/config.yaml` (`scope: repo | packages | classes`). Configuration,
+- **What to test** — the `unit_test:` block in `.harness/config.yaml`
+  (`scope: repo | packages | classes`). The caller workflow template has no
+  dispatch input for it. (The engine still accepts an optional `test_targets`
+  input that, when filled, replaces the config for one run; a caller that wants
+  it can add the input back.) Configuration,
   DTO, `*Application` and similar files are excluded by default (Angular: modules,
   routing, models, environments); `exclude` adds more.
 - **Batches** — the harness measures each file's coverage on the baseline build

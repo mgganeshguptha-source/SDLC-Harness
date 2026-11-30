@@ -26,14 +26,11 @@ on:
           - build
           - analysis
           - unit-test
-      test_targets:
-        description: "unit-test mode only: packages, classes or paths to test, comma separated (e.g. com.bcbsm.claims, ClaimService, src/app/claims). Blank = unit_test in .harness/config.yaml."
-        # No story file is needed in unit-test mode; feature_id is the sprint
-        # task id. A story file named for it (stories/<feature_id>.md), if
-        # present, is passed to the test author as task notes.
-        required: false
-        default: ""
-        type: string
+        # unit-test mode: what to test (packages / classes / whole repo) comes
+        # only from the unit_test: block in .harness/config.yaml — there is no
+        # dispatch input for it. No story file is needed; feature_id is the
+        # sprint task id. A story file named for it (stories/<feature_id>.md),
+        # if present, is passed to the test author as task notes.
       resume:
         description: "Continue a halted run. Make every fix on the story branch only (story, attachments, .harness/config.yaml) — never on harness-wip/<feature_id>."
         # A resume takes the story, attachments and .harness/config.yaml from the
@@ -110,7 +107,6 @@ jobs:
       python-version: "3.13"
       node-version: "22"   # Node 20 is deprecated on GitHub runners
       mode: ${{ inputs.mode }}
-      test_targets: ${{ inputs.test_targets }}
       resume: ${{ inputs.resume }}
       confirm_no_phi: ${{ inputs.confirm_no_phi }}
 #      start_phase: ${{ inputs.start_phase }}
