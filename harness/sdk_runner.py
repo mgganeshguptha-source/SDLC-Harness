@@ -44,6 +44,10 @@ DEFAULT_MODEL = "gpt-4.1"
 # did not finish, whatever it had written so far (see the FATAL SESSION ERROR
 # block in _run_async). Lower-case substrings.
 # (No bare "429": a request id such as "C80A:11E6D5:...:6AE754E5" can contain it.)
+# Files the harness itself puts in the service repo at run time (toolkit copies
+# and story context). Never part of the story's change; see _run_changes_block.
+_HARNESS_COPY_PREFIXES = (".github/skills/", ".github/instructions/",
+                          ".github/story-context-files/")
 _INTERRUPTING_ERRORS = ("exceeded your monthly quota", "quota", "rate limit",
                         "rate-limit", "ratelimit", "too many requests")
 
@@ -1055,7 +1059,14 @@ def _run_changes_block(repo_root: Path, run) -> str:
     the AC check. Without it the validator looked only in the test class it
     expected, found it unchanged and ruled a "tests exist" criterion NOT_MET
     while the tests sat in a NEW test class (PC-203, 2026-11-16). '' when the
-    list cannot be worked out."""
+    list cannot be worked out.
+
+    The harness's own run-time copies (toolkit skills/instructions, story
+    context) are untracked, so git lists them as new files. They are left out:
+    sorted first ('.github/' < 'mpa-app/') they filled the 60-file cap, the
+    production files were cut silently, and the validator ruled all 19
+    criteria NOT_MET on a run whose PR held the full change (OP014-22228,
+    2026-12-01). Production files are listed first, and any cut is stated."""
     try:
         import handoff as _HO
         files = _HO.changed_files(repo_root, _HO.base_ref_from_env())
@@ -1063,16 +1074,21 @@ def _run_changes_block(repo_root: Path, run) -> str:
             out = _run_git(repo_root, "status", "--porcelain", "--untracked-files=all")
             files = sorted({ln[3:].strip().split(" -> ")[-1] for ln in out.splitlines()
                             if ln[3:].strip() and not ln[3:].strip().startswith(".harness/")})
-        files = [f for f in files if not f.startswith((".harness/", "audit/", "metrics/"))]
+        files = [f for f in files
+                 if not f.startswith((".harness/", "audit/", "metrics/") + _HARNESS_COPY_PREFIXES)]
         if not files:
             return ""
         tests = [f for f in files if "/test/" in f"/{f}" or f.endswith((".spec.ts", ".test.ts"))]
         other = [f for f in files if f not in tests]
+        cap = 80
         lines = ["FILES THIS RUN CHANGED OR ADDED (listed by the harness from git):"]
-        lines += [f"  production / other: {f}" for f in other[:60]]
-        lines += [f"  test: {f}" for f in tests[:60]]
-        if len(files) > 120:
-            lines.append(f"  ... and {len(files) - 120} more")
+        lines += [f"  production / other: {f}" for f in other[:cap]]
+        if len(other) > cap:
+            lines.append(f"  ... and {len(other) - cap} more production / other file(s) "
+                         f"not listed - read the working tree before ruling code absent")
+        lines += [f"  test: {f}" for f in tests[:cap]]
+        if len(tests) > cap:
+            lines.append(f"  ... and {len(tests) - cap} more test file(s) not listed")
         lines.append(
             "Tests for a criterion may be in ANY test file on this list, including a "
             "new test class. Read every test file listed before ruling that a test "
@@ -2294,9 +2310,11 @@ class SdkAgentRunner:
                         _phase_timeout = _cfg.timeout_for_phase(phase.id)
                 except Exception:
                     pass
+                _timed_out = False
                 try:
                     await asyncio.wait_for(done.wait(), timeout=_phase_timeout)
                 except asyncio.TimeoutError:
+                    _timed_out = True
                     self.log(f"  [diag] timed out waiting for a terminal event after "
                              f"{_phase_timeout}s - phase '{phase.id}' was cut off. If it "
                              f"was still working, raise phase_timeouts.{phase.id} "
@@ -2399,6 +2417,32 @@ class SdkAgentRunner:
         # the story. Report it as an error so it surfaces as SDK_ERROR instead.
         # Deliberately narrow: a session.error AFTER real output (messages or
         # writes) is left to the normal gates, which judge what was produced.
+        # ---- PHASE TIMEOUT ----
+        # A phase cut off by phase_timeout never reached a terminal event, so its
+        # output is incomplete by definition. Reporting it as OK passed a half-done
+        # coding change on to review and validation (OP014-22228, 2026-12-01:
+        # coding timed out at 300s mid-way through ~25 services.properties edits,
+        # was reported exit 0 and auto-approved). Halt as SDK_ERROR, like a
+        # quota cut-off, so a resume re-runs this phase.
+        try:
+            if _timed_out:
+                _msg = (f"phase '{phase.id}' timed out after {_phase_timeout}s before "
+                        f"it finished - its output is incomplete. Raise "
+                        f"phase_timeouts.{phase.id} (or phase_timeout) in "
+                        f".harness/config.yaml on the base branch, then resume")
+                self.log(f"  ! {_msg}; reporting as SDK_ERROR so a resume re-runs "
+                         f"this phase")
+                try:
+                    run.halt_detail = f"timeout: {_msg}"[:300]
+                except Exception:
+                    pass
+                return AgentResult(errored=True, error_msg=_msg,
+                                   attempted_writes=attempted_writes,
+                                   tokens=getattr(self, "_last_usage", {}),
+                                   usage_metrics=getattr(self, "_last_usage_metrics", {}) or {})
+        except NameError:
+            pass  # the session never opened; nothing timed out
+
         try:
             _sess_err = [e for e in errors if e.startswith("session.error")]
             # ...EXCEPT when the error is an account / service limit that cut the
