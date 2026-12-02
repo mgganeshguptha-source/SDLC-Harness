@@ -64,6 +64,7 @@ repo_stacks: ["backend"]                # filters instruction files AND skills
 # Coverage report: auto (jacoco for backend, istanbul for frontend) | jacoco | istanbul
 # coverage_format: auto
 # coverage_json: ""                       # Istanbul coverage-summary.json; blank = search coverage/
+# test_scope: "all"                       # frontend: "changed" runs only the spec files this run wrote (B8)
 
 # ---------------------------------------------------------------- model routing
 model: "gpt-5-mini"                     # default for every phase

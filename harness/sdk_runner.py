@@ -1312,6 +1312,19 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             "'2026-01-01'); NEVER copy values from existing test resource files — they may "
             "hold real member data.\n")
 
+    # Write a test, or say why none is needed (tests_written.py, backlog #7).
+    try:
+        import tests_written as _TWn
+        unit_testing_task += _TWn.prompt_note(rr, _ut_mode)
+    except Exception:
+        pass
+    # Only this run's spec files are run (test_scope: changed, backlog B8).
+    try:
+        from validation import scoped_tests_note as _stn
+        unit_testing_task += _stn(_cfgp)
+    except Exception:
+        pass
+
     # coding prompt: state the APPROVED file list explicitly. The scope gate will
     # halt the phase if it creates production files the plan never listed, so it is
     # only fair (and far cheaper) to tell it the boundary up front rather than catch

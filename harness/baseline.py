@@ -45,6 +45,12 @@ clean baseline is built exactly as before.
 
 Builds that do not write surefire/failsafe XML reports (Angular/Karma, Gradle)
 cannot be itemised: a baseline failure there halts.
+
+test_scope: changed (frontend, backlog B8): the build gate runs only the spec
+files the run writes, because the repo's old specs may not compile. Running the
+whole suite here would halt every run on them, so the check runs
+compile_command (a build, e.g. `npx ng build`) instead. With no compile_command
+the check is skipped and the log says so.
 """
 from __future__ import annotations
 
@@ -248,10 +254,13 @@ def _classify(vr) -> str:
     return "failed"
 
 
-def build(repo_root, harness_dir, log=print) -> tuple[dict, object]:
-    """Run test_command on the tree as it stands. Returns (record, result)."""
+def build(repo_root, harness_dir, log=print,
+          command: str | None = None) -> tuple[dict, object]:
+    """Run test_command (or `command`, B8) on the tree as it stands.
+    Returns (record, result)."""
     from validation import run_validation
-    vr = run_validation(Path(repo_root), Path(harness_dir), log=log, baseline=True)
+    vr = run_validation(Path(repo_root), Path(harness_dir), log=log, baseline=True,
+                        compile_command=command)
     try:
         from protected_paths import restore_worktree
         restore_worktree(repo_root, harness_dir)
@@ -288,6 +297,16 @@ def ensure(run, repo_root, harness_dir, log=print) -> bool:
     from config import HarnessConfig
     cfg = HarnessConfig.load(Path(harness_dir))
     cmd = cfg.resolved_test_command()
+    _scoped_cmd = None
+    if cfg.scoped_tests():
+        import compile_check as _CC
+        _scoped_cmd = _CC.command(cfg)
+        if not _scoped_cmd:
+            log("  [baseline] check skipped — test_scope: changed runs only this run's "
+                "spec files, so the old suite is not run; set compile_command (e.g. "
+                "npx ng build) to build the base code before any AI phase")
+            return True
+        cmd = _scoped_cmd
     i = ids(repo_root)
     key = record_key(i["base_commit"], i["store_commit"], cmd)
     # A resume builds what is on the working branch, which is not the base
@@ -308,7 +327,7 @@ def ensure(run, repo_root, harness_dir, log=print) -> bool:
         log(f"  [baseline] already checked on {rec.get('checked_at', '?')} for this base "
             f"commit, library store and command — not building again")
     else:
-        rec, _vr = build(repo_root, harness_dir, log)
+        rec, _vr = build(repo_root, harness_dir, log, command=_scoped_cmd)
         rec.update({"base_commit": i["base_commit"], "store_commit": i["store_commit"],
                     "base_branch": os.environ.get("HARNESS_BASE_BRANCH") or "",
                     "repo": os.environ.get("GITHUB_REPOSITORY") or "",

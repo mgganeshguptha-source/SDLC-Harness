@@ -445,7 +445,12 @@ def prepare(run, repo_root, harness_dir, log=print) -> bool:
         f"{s.max_classes_per_run} per run")
     _run_coverage_command(repo_root, cfg, log)
     found, per_file = measure(repo_root, cfg, files, s)
-    if not found:
+    if not found and getattr(cfg, "scoped_tests", lambda: False)():
+        log("  [unit-test] test_scope: changed — the old suite is not run, so there is no "
+            "coverage before; every file in scope is treated as untested and the batch "
+            "is taken in path order. Coverage after is measured from the spec files "
+            "this run writes.")
+    elif not found:
         log("  ! [unit-test] no coverage report after the baseline build — every file in "
             "scope is treated as untested. If the repo has tests already, check that the "
             "coverage tool runs with test_command / coverage_command; the build gate "

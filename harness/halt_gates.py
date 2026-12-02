@@ -39,6 +39,7 @@ AC_CONFORMANCE = "ac_conformance"    # acceptance criteria NOT_MET after retries
 ARTIFACT_MISSING = "artifact_missing"  # a phase produced no required artifact
 ITERATION_CAP = "iteration_cap"      # a phase burned its model-turn budget
 PHASE_RUN_CAP = "phase_run_cap"      # one phase re-entered past the global cap
+NO_TESTS = "no_tests"                # unit_testing wrote no test, twice (#7)
 # A phase DECLARED it needs a change it is not permitted to make — a new
 # dependency in pom.xml, a build-config edit — and stopped rather than working
 # around it. Distinct from write_boundary: nothing was breached, the phase asked.
@@ -73,7 +74,7 @@ OTHER = "other"                      # unmapped; halt_detail carries the text
 HALT_GATES = frozenset({
     CLARIFICATION, FEASIBILITY, WRITE_BOUNDARY, SCOPE, CODE_REVIEW,
     COVERAGE, TEST_BUILD, AC_CONFORMANCE, ARTIFACT_MISSING, ITERATION_CAP,
-    PHASE_RUN_CAP, MANUAL_CHANGE_REQUIRED, INPUT_GUARD, DEPENDENCIES_MISSING,
+    PHASE_RUN_CAP, NO_TESTS, MANUAL_CHANGE_REQUIRED, INPUT_GUARD, DEPENDENCIES_MISSING,
     CONTRACT_MISSING, REFERENCE_REPO, BASELINE_BUILD, SDK_ERROR, CONFIG_ERROR,
     OTHER,
 })
@@ -95,6 +96,7 @@ LABELS = {
     ARTIFACT_MISSING: "Phase produced no artifact",
     ITERATION_CAP: "Phase exhausted its turn budget",
     PHASE_RUN_CAP: "Phase re-entered too many times",
+    NO_TESTS: "Test phase wrote no test and gave no reason",
     MANUAL_CHANGE_REQUIRED: "A human must make a change the harness cannot",
     INPUT_GUARD: "Story or attachment blocked by the input guard (PII/PHI, type, size)",
     DEPENDENCIES_MISSING: "Story has no 'Requires a new or changed contract from' line",

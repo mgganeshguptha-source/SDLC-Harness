@@ -513,6 +513,17 @@ class HarnessConfig:
     # coverage/ (any depth), outside node_modules.
     coverage_json: str = ""
 
+    # --- which unit tests the build gate runs (backlog B8) ---
+    #   "all"     => test_command as written: the whole suite (default)
+    #   "changed" => frontend (Karma / ng test) only: run just the spec files this
+    #                run wrote or changed, passed to ng test as --include=<file>.
+    #                For repos whose existing specs are out of date and do not
+    #                compile. The baseline check then runs compile_command (a
+    #                build) instead of the test suite. Ignored for backend stacks.
+    # test_command may hold {spec_files} to say where the --include list goes;
+    # without it the list is appended (after " -- " for npm/yarn test scripts).
+    test_scope: str = "all"
+
     # --- audit branch retention (compliance policy — the SERVICE repo owns this) ---
     # The immutable per-run audit branch (harness-audit/<feature>/<stamp>-<outcome>-<run_id>)
     # is written on every run, success OR halt. Whether it is RETAINED afterwards is
@@ -700,6 +711,9 @@ class HarnessConfig:
                              if str(data.get("coverage_format", "auto")).strip().lower()
                              in ("auto", "jacoco", "istanbul") else "auto"),
             coverage_json=str(data.get("coverage_json") or "").strip(),
+            test_scope=(str(data.get("test_scope", "all")).strip().lower()
+                        if str(data.get("test_scope", "all")).strip().lower()
+                        in ("all", "changed") else "all"),
             phase_file_scope=data.get("phase_file_scope") or cls().phase_file_scope,
             phase_skills=data.get("phase_skills") or cls().phase_skills,
             skill_stacks=data.get("skill_stacks") or cls().skill_stacks,
@@ -896,6 +910,12 @@ class HarnessConfig:
                 if f"!{spec}" not in out:
                     out.append(f"!{spec}")
         return out
+
+    def scoped_tests(self) -> bool:
+        """True when the build gate runs only this run's spec files (B8):
+        test_scope 'changed' on a frontend (Istanbul) repo."""
+        return (str(getattr(self, "test_scope", "all") or "all") == "changed"
+                and self.resolved_coverage_format() == "istanbul")
 
     def resolved_coverage_format(self) -> str:
         if self.coverage_format in ("jacoco", "istanbul"):
@@ -1146,8 +1166,11 @@ class HarnessConfig:
                 "included": False, "partial": partial}
 
     def resolved_test_command(self) -> str:
-        """Build the actual command string, applying the targeted filter if set."""
+        """Build the actual command string, applying the targeted filter if set.
+        A {spec_files} placeholder (test_scope: changed, B8) is left out here;
+        validation.scoped_test_command() fills it."""
+        cmd = (self.test_command or "").replace("{spec_files}", "").rstrip()
         if self.test_filter:
             # Maven Surefire targeted run
-            return f"{self.test_command} -Dtest={self.test_filter}"
-        return self.test_command    
+            return f"{cmd} -Dtest={self.test_filter}"
+        return cmd    

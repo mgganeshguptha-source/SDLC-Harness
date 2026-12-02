@@ -33,6 +33,15 @@ finding this out there costs a full phase (OP018-6434, 2026-11-04). The table is
 written by the planning model, so this check is only as good as that table. A
 plan with no such section is not halted.
 
+FRONTEND PATHS AND OTHER REPOS (backlog #21, OP014-39782, 2026-12-01)
+An Angular plan writes src/app/... (or <target_module>/src/app/...). Those paths
+used to match no root, so nothing was checked. Now a src/app path is checked for
+its src/app folder (new sub-folders under it are allowed, as for Java). A
+planned path that names another repo or a folder that is not in this one
+(../x, repo:path, or a module folder such as mpa-web/ that does not exist here)
+is flagged as OUTSIDE THIS REPO and halts the run: coding cannot change a file
+that is not here, and the right action is to run the story in the other repo.
+
 PLACEHOLDER PATHS (third check, same point in the run)
 A planned file such as webservice/<MPA-totals-SOAP-interface>.java is not a file
 coding can create. It means the planner lacked a name it needed, so the run halts
@@ -65,7 +74,13 @@ _MIN_ROOTED_SEGMENTS = 2
 # Source roots we understand. A planned path is checked relative to whichever of
 # these it contains.
 _SOURCE_ROOTS = ("src/main/java", "src/test/java", "src/main/kotlin",
-                 "src/test/kotlin", "src/main/resources", "src/test/resources")
+                 "src/test/kotlin", "src/main/resources", "src/test/resources",
+                 "src/app")
+# Frontend roots (Angular / Ionic): no package convention to verify, so a path
+# under one is accepted when the root folder itself exists in this repo.
+_FRONTEND_ROOTS = ("src/app",)
+# repo:path or repo@branch:path — a file named in another repository.
+_REPO_QUALIFIED = re.compile(r"^[A-Za-z0-9_.-]+(?:@[A-Za-z0-9_./-]+)?:(?!//)\S")
 
 
 @dataclass
@@ -77,11 +92,24 @@ class MissingDir:
 
 
 @dataclass
+class OutsidePath:
+    """One planned path that is not in this repository."""
+    planned_path: str
+    reason: str
+
+
+@dataclass
 class PlanCheckResult:
     missing_dirs: List[MissingDir] = field(default_factory=list)
     checked: int = 0
     # Paths we could not interpret (no recognised source root) — reported, not fatal.
     skipped: List[str] = field(default_factory=list)
+    # Paths that name another repo or a folder that is not in this one (#21).
+    outside: List[OutsidePath] = field(default_factory=list)
+
+    @property
+    def halts(self) -> bool:
+        return bool(self.missing_dirs or self.outside)
 
 
 def _normalise(p: str) -> str:
@@ -135,25 +163,69 @@ def _extract_impacted_paths(plan_text: str) -> List[str]:
             if cells[1].lower() == "path":
                 continue
             cand = _normalise(cells[1])
-            if any(root in cand for root in _SOURCE_ROOTS):
+            if _find_root(cand) is not None or _explicitly_elsewhere(cand):
                 paths.append(cand)
 
     # Fallback / supplement: catch any source paths mentioned anywhere.
-    for mm in re.finditer(r"(src/(?:main|test)/(?:java|kotlin|resources)/[^\s`|)]+)",
+    for mm in re.finditer(r"(src/(?:(?:main|test)/(?:java|kotlin|resources)|app)/[^\s`|)]+)",
                           scan):
         cand = _normalise(mm.group(1))
-        if cand not in paths:
+        # Skip the tail of a path already taken whole from the table
+        # (mpa-web/src/app/x.ts must be judged as written, not as src/app/x.ts).
+        if cand not in paths and not any(p.endswith(("/" + cand, ":" + cand)) for p in paths):
             paths.append(cand)
 
     return paths
 
 
+def _find_root(rel_path: str):
+    """(root, index) of the first source root in the path, matched on whole
+    segments (src/app must not match src/application). None when absent."""
+    for root in _SOURCE_ROOTS:
+        start = 0
+        while True:
+            idx = rel_path.find(root, start)
+            if idx == -1:
+                break
+            before_ok = idx == 0 or rel_path[idx - 1] == "/"
+            end = idx + len(root)
+            after_ok = end == len(rel_path) or rel_path[end] == "/"
+            if before_ok and after_ok:
+                return root, idx
+            start = idx + 1
+    return None
+
+
+def _explicitly_elsewhere(rel_path: str) -> bool:
+    """../x, an absolute or URL path, or repo:path / repo@branch:path."""
+    p = rel_path.strip()
+    return (p.startswith("../") or "/../" in p or "://" in p
+            or bool(_REPO_QUALIFIED.match(p)))
+
+
+def _outside_reason(raw: str, repo_root: Path, prefix: str) -> Optional[str]:
+    """Why a planned path is not in this repository, or None when it is."""
+    if _explicitly_elsewhere(raw):
+        return "names another repository or a folder above this one"
+    found = _find_root(raw)
+    if found is None:
+        return None
+    _root, idx = found
+    module = raw[:idx].strip("/")
+    if not module:
+        return None
+    if (repo_root / module).is_dir():
+        return None
+    if prefix and (repo_root / prefix / module).is_dir():
+        return None
+    return f"folder '{module}/' does not exist in this repository"
+
+
 def _split_after_source_root(rel_path: str):
     """Return (source_root, package_segments, filename) or None if no root found."""
-    for root in _SOURCE_ROOTS:
-        idx = rel_path.find(root)
-        if idx == -1:
-            continue
+    found = _find_root(rel_path)
+    if found is not None:
+        root, idx = found
         after = rel_path[idx + len(root):].strip("/")
         parts = after.split("/")
         if len(parts) < 1:
@@ -226,17 +298,44 @@ def check_plan(repo_root, plan_file, target_module, log=print) -> PlanCheckResul
     planned = _extract_impacted_paths(plan_text)
 
     for raw in planned:
+        why = _outside_reason(raw, repo_root, prefix)
+        if why:
+            result.outside.append(OutsidePath(planned_path=raw, reason=why))
+            continue
         parsed = _split_after_source_root(raw)
         if parsed is None:
             result.skipped.append(raw)
             continue
         source_root, pkg, _fname = parsed
 
-        # On-disk base: repo_root [+ module prefix] + source_root
+        # On-disk base: repo_root [+ module folder named in the path, or the
+        # configured module prefix] + source_root
+        _root_idx = _find_root(raw)[1]
+        _module = raw[:_root_idx].strip("/")
         base = repo_root
-        if prefix and not raw.startswith(prefix + "/"):
+        if _module and (repo_root / _module).is_dir():
+            base = base / _module
+        elif prefix:
             base = base / prefix
+            if _module and _module != prefix:
+                base = base / _module
         base = base / source_root
+
+        if source_root in _FRONTEND_ROOTS:
+            # Angular / Ionic: no package convention; the root must exist.
+            if base.is_dir():
+                result.checked += 1
+            else:
+                existing = base
+                while not existing.is_dir() and existing != repo_root:
+                    existing = existing.parent
+                result.missing_dirs.append(MissingDir(
+                    planned_path=raw,
+                    expected_root=str(base.relative_to(repo_root)).replace("\\", "/"),
+                    deepest_existing=(str(existing.relative_to(repo_root)).replace("\\", "/")
+                                      if existing != repo_root else "(repository root)"),
+                ))
+            continue
 
         # Discover the REAL base package(s) under this source root by walking down
         # until a directory contains a source file OR branches — that is the point
@@ -268,8 +367,11 @@ def check_plan(repo_root, plan_file, target_module, log=print) -> PlanCheckResul
                 deepest_existing=deepest,
             ))
 
-    if result.checked:
+    if result.checked and not result.halts:
         log(f"  [harness] plan paths: {result.checked} checked, all resolve")
+    if result.outside:
+        log(f"  ! [harness] plan path check: {len(result.outside)} path(s) not in this "
+            f"repository")
     if result.skipped:
         log(f"  [harness] plan path check: {len(result.skipped)} path(s) "
             f"not interpretable, skipped")
@@ -496,6 +598,24 @@ def placeholder_message(paths: List[str], plan_file) -> str:
 def halt_message(result: PlanCheckResult, plan_file) -> str:
     lines = []
     lines.append("  ================ PLAN PATH CHECK: HALTED ================")
+    if result.outside:
+        lines.append("  The implementation plan changes files that are NOT in this")
+        lines.append("  repository. The coding phase can only change files here.")
+        lines.append("")
+        lines.append("  If the change belongs in another repository, run the story")
+        lines.append("  there (a fresh run on that repo). If the plan named the wrong")
+        lines.append("  folder, fix the paths in the plan, then resume.")
+        lines.append("")
+        lines.append("  Path(s) outside this repository:")
+        for op in result.outside:
+            lines.append(f"    - {op.planned_path}")
+            lines.append(f"        {op.reason}")
+        if not result.missing_dirs:
+            lines.append("")
+            lines.append(f"  Plan file : {plan_file}")
+            lines.append("  =========================================================")
+            return "\n".join(lines)
+        lines.append("")
     lines.append("  The implementation plan references package paths that do NOT")
     lines.append("  exist in this repository. The coding phase cannot create a")
     lines.append("  package that isn't there, so the plan is unexecutable as written.")

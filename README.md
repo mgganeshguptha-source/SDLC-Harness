@@ -156,6 +156,15 @@ coverage gate → `code_review` (of the tests) → `raise_pr`.
   loosens or disables a check, is blocking. `DEFECT` and `FLAKY` tests are
   never repaired. Build mode has no repair: an edit there to an
   already-failing test is kept (the story may need it) and marked in the PR.
+- **Angular repos with out-of-date specs** — `test_scope: "changed"` makes the
+  build gate run only the spec files the run wrote or changed (`ng test
+  --include=<file>`), in both build and unit-test mode; the baseline check runs
+  `compile_command` (e.g. `npx ng build`) instead of the old suite. Coverage is
+  measured on the changed files only. The test entry point itself (`src/test.ts`,
+  `zone.js/testing`) must work. See Mode C in `docs/service repo-config/config-frontend.yaml`.
+- **No test written** — `unit_testing` must write or change a test, or (build
+  mode only) write why none is needed to `.harness/no-tests.md`; that reason goes
+  into the PR. Otherwise it is sent back once, then the run halts (`no_tests`).
 
 ### Resuming a halted run
 

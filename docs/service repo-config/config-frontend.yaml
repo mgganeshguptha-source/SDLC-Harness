@@ -31,6 +31,20 @@
 #      (skip_phases: ["unit_testing"]); the harness compiles the app with
 #      "ng build"; no specs run; coverage off.
 #      Switch to A by following the "Mode A" notes below.
+#   C. NEW SPECS ONLY (test_scope: "changed", backlog B8): the AI writes
+#      *.spec.ts tests and the harness runs ONLY the spec files the run wrote or
+#      changed (ng test --include=<file> ...). For repos whose existing specs
+#      are out of date and do not compile. Settings:
+#        test_scope: "changed"
+#        test_command: "<npm install ...> && npx ng test --watch=false --browsers=ChromeHeadless --no-progress --code-coverage --karma-config=\"$HARNESS_KARMA_CONFIG\""
+#        compile_command: "<npm install ...> && npx ng build --configuration development"
+#        skip_phases: []            (unit_testing must run)
+#        min_coverage: 0.80         (measured on the changed files only)
+#      The baseline check runs compile_command, not the old suite. Put
+#      {spec_files} in test_command to choose where the --include list goes;
+#      otherwise it is appended. PRECONDITION: the test entry point itself must
+#      work (src/test.ts, zone.js/testing, karma config) — a developer fixes that
+#      once; --include gets around old specs, not a broken test setup.
 #
 # Do NOT use "ng serve" as the build command: it starts a dev server that never
 # exits, so the build gate would wait until test_timeout and fail. "ng build"
@@ -96,6 +110,11 @@ test_command: "npm install --registry=https://registry.npmjs.org/ --no-package-l
 #   compile_command: "npx tsc --noEmit -p tsconfig.app.json"
 runs_build: true
 compile_command: ""
+
+# Which unit tests the build gate runs. "all" (default) = test_command as
+# written. "changed" = only the spec files this run wrote or changed (Mode C
+# above); the baseline check then runs compile_command instead of the suite.
+test_scope: "all"
 
 # Narrow the test run to a subset. Blank => run the whole suite.
 # Maven example: "-Dtest=OwnerServiceTest". Not used for this frontend repo.
