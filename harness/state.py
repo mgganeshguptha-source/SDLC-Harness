@@ -115,6 +115,9 @@ class RunState:
     # how many times the AC-conformance gate has failed and looped back
     # (independent of the review, validation and coverage budgets).
     ac_attempts: int = 0
+    # how many times an UNVERIFIABLE criterion sent work to unit_testing to add
+    # a test (unverifiable_handling: test_then_checklist). Separate budget.
+    ac_test_attempts: int = 0
     # how many times the code-review gate has failed and looped back to coding
     # (independent budget from validation and coverage retries).
     review_attempts: int = 0

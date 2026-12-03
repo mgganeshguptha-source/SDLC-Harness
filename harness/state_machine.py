@@ -1282,12 +1282,20 @@ class StateMachine:
                     for ac in vr.not_met:
                         self.log(f"      ! {ac} NOT MET")
                     for ac in vr.unverifiable:
-                        self.log(f"      ? {ac} could not be verified")
+                        _rb = "test can settle it" if ac in vr.unverifiable_test else "needs a person"
+                        self.log(f"      ? {ac} could not be verified ({_rb})")
                     for ac in vr.unvalidated:
                         self.log(f"      ? {ac} has no verdict — not validated")
+                    if vr.code_read:
+                        self.log(f"      (met on code reading, no test: {', '.join(vr.code_read)})")
 
-                    _blocking = bool(vr.not_met) or bool(vr.unvalidated) or (
-                        bool(vr.unverifiable) and getattr(_cfgv, "halt_on_inconclusive", True))
+                    # UNVERIFIABLE means "no evidence", not "wrong code" (backlog
+                    # 27). Only the legacy 'loopback' handling sends it to coding;
+                    # otherwise it goes to unit_testing to add a test, or to the PR
+                    # as a reviewer checklist - never to a production-code rewrite.
+                    _uh = getattr(_cfgv, "unverifiable_handling", "test_then_checklist")
+                    _loop_unver = bool(vr.unverifiable) and _uh == "loopback"
+                    _blocking = bool(vr.not_met) or bool(vr.unvalidated) or _loop_unver
 
                     if _blocking and _amode == "blocking":
                         run.ac_attempts = getattr(run, "ac_attempts", 0) + 1
@@ -1297,7 +1305,8 @@ class StateMachine:
                                      f"(attempt {run.ac_attempts}/{_cfgv.max_ac_retries})")
                             _detail = "\n".join(
                                 [f"- {a}: acceptance criterion NOT MET" for a in vr.not_met] +
-                                [f"- {a}: could not be verified" for a in vr.unverifiable] +
+                                ([f"- {a}: could not be verified" for a in vr.unverifiable]
+                                 if _loop_unver else []) +
                                 [f"- {a}: no verdict was produced" for a in vr.unvalidated])
                             run.last_feedback = (
                                 "AC CONFORMANCE FAILED. The code does not satisfy every "
@@ -1320,6 +1329,48 @@ class StateMachine:
                         run.halt_gate = HG.AC_CONFORMANCE
                         run.save(self.harness_dir)
                         return run
+
+                    if vr.unverifiable and _amode == "blocking" and not _loop_unver:
+                        _ut = "unit_testing"
+                        _ut_on = _ut not in (_cfgv.skip_phases or [])
+                        _cap = int(getattr(_cfgv, "max_unverifiable_test_retries", 1) or 0)
+                        _done = int(getattr(run, "ac_test_attempts", 0) or 0)
+                        if (_uh == "test_then_checklist" and vr.unverifiable_test
+                                and _ut_on and _done < _cap):
+                            run.ac_test_attempts = _done + 1
+                            self.log(f"  ! AC_UNVERIFIABLE — looping back to '{_ut}' to add "
+                                     f"tests (attempt {run.ac_test_attempts}/{_cap}); "
+                                     "production code is not sent back")
+                            _lines = []
+                            for a in vr.unverifiable_test:
+                                d = vr.details.get(a, {})
+                                _lines.append(f"- {a}: {d.get('criterion', '')}".rstrip()
+                                              + (f"\n  What would settle it: {d['would_resolve']}"
+                                                 if d.get("would_resolve") else ""))
+                            run.last_feedback = (
+                                "AC EVIDENCE MISSING. The acceptance check could not decide "
+                                "the criteria below because no test exercises them. Add "
+                                "tests that do — assert exactly what each criterion "
+                                "requires. Do NOT change production code; it is not known "
+                                "to be wrong. If a test shows the code does not meet a "
+                                "criterion, keep the test as written (failing) rather "
+                                "than weakening it.\n" + "\n".join(_lines)
+                                + "\n\nFull detail: .harness/validation.md")
+                            run.fix_loop = "ac_test"
+                            run.iterations[_ut] = 0
+                            run.approvals[_ut] = "rejected"
+                            run.current_phase = _ut
+                            run.status = "running"
+                            run.save(self.harness_dir)
+                            return run
+                        _why = ""
+                        if _uh == "test_then_checklist" and vr.unverifiable_test:
+                            _why = ("unit_testing is skipped for this repo" if not _ut_on
+                                    else "test attempts used")
+                        self.log(f"  [harness] {len(vr.unverifiable)} criterion(s) could not be "
+                                 "verified by the harness — listed in the PR as a reviewer "
+                                 "checklist; the run continues"
+                                 + (f" ({_why})" if _why else ""))
 
             # ---- CODE REVIEW GATE ----
             # After code_review, parse the independent reviewer's structured verdict.

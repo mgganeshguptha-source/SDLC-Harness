@@ -32,6 +32,12 @@ import subprocess
 from pathlib import Path
 
 PR_MARKER = "<!-- harness:pr-evidence -->"
+# The reviewer checklist of criteria the harness could not verify (backlog 27).
+# The service repo's ac-checklist workflow reads the PR body between these two
+# markers and fails while any box is unticked. Keep both in sync with
+# docs/service repo-config/ac-checklist.yml.
+CHECKLIST_START = "<!-- harness:ac-checklist -->"
+CHECKLIST_END = "<!-- /harness:ac-checklist -->"
 
 # Bounded so a large change cannot blow the raise_pr prompt. Over the cap the
 # model gets the file list and stat only, and reads the files it needs.
@@ -127,6 +133,36 @@ def _md(text: str) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
+def checklist_lines(v) -> list:
+    """Unticked reviewer checklist for every criterion still UNVERIFIABLE when
+    the PR is raised. [] when there are none. The harness could not settle
+    these; a person must, before merging. Each item carries the validator's
+    "would resolve it" step so the reviewer knows what to check."""
+    try:
+        acs = list(getattr(v, "unverifiable", []) or [])
+        if not acs:
+            return []
+        details = getattr(v, "details", {}) or {}
+        out = [CHECKLIST_START,
+               "### Reviewer checklist: criteria the harness could not verify",
+               "",
+               "Check each item yourself, then tick it. The `ac-checklist` check "
+               "fails while any box below is unticked.",
+               ""]
+        for a in acs:
+            d = details.get(a, {})
+            line = f"- [ ] **{a}**"
+            if d.get("criterion"):
+                line += f": {_md(d['criterion'])}"
+            if d.get("would_resolve"):
+                line += f" How to check: {_md(d['would_resolve'])}"
+            out.append(line)
+        out += ["", CHECKLIST_END, ""]
+        return out
+    except Exception:
+        return []
+
+
 def evidence_lines(repo_root, run) -> list:
     """The Evidence section, built from the gate outputs only."""
     root = Path(repo_root)
@@ -162,8 +198,12 @@ def evidence_lines(repo_root, run) -> list:
         import ac_validation as _AC
         if (hd / "validation.md").is_file():
             v = _AC.scan_validation(root, hd)
-            rows = ([(a, "MET") for a in v.met] + [(a, "NOT_MET") for a in v.not_met]
-                    + [(a, "UNVERIFIABLE") for a in v.unverifiable]
+            cr = set(getattr(v, "code_read", []) or [])
+            uv_test = set(getattr(v, "unverifiable_test", []) or [])
+            rows = ([(a, "MET (code reading, no test)" if a in cr else "MET") for a in v.met]
+                    + [(a, "NOT_MET") for a in v.not_met]
+                    + [(a, "UNVERIFIABLE (a test could settle it)" if a in uv_test
+                        else "UNVERIFIABLE (needs a person)") for a in v.unverifiable]
                     + [(a, "NO VERDICT") for a in v.unvalidated])
             if rows:
                 def _key(r):
@@ -176,6 +216,7 @@ def evidence_lines(repo_root, run) -> list:
                         "", "| Criterion | Verdict |", "|---|---|"]
                 out += [f"| {a} | {s} |" for a, s in sorted(rows, key=_key)]
                 out.append("")
+            out += checklist_lines(v)
     except Exception:
         pass
 
@@ -212,7 +253,9 @@ def evidence_lines(repo_root, run) -> list:
     # ---- gate loop-backs ----
     loops = [(n, int(getattr(run, a, 0) or 0)) for n, a in (
         ("build", "validation_attempts"), ("compile check", "compile_attempts"),
-        ("acceptance criteria", "ac_attempts"), ("coverage", "coverage_attempts"),
+        ("acceptance criteria", "ac_attempts"),
+        ("unverified criteria, tests added", "ac_test_attempts"),
+        ("coverage", "coverage_attempts"),
         ("plan scope", "scope_attempts"))]
     loops = [(n, c) for n, c in loops if c]
     if loops:

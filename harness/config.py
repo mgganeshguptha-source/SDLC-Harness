@@ -205,6 +205,23 @@ _PHASES_ADDED_LATER = frozenset({"repo_instructions", "bug_analysis"})
 # — whatever a repo's attachment_phases override lists.
 ANALYSIS_PHASE = "bug_analysis"
 
+UNVERIFIABLE_HANDLING = ("test_then_checklist", "checklist", "loopback")
+
+
+def _unverifiable_handling(data: dict) -> str:
+    """unverifiable_handling from config.yaml. An explicit value wins (an
+    unknown one falls back to the default, safely: it never sends work to
+    coding). Without it, a legacy halt_on_inconclusive key keeps its old
+    meaning - true looped back like NOT_MET, false let the run continue - so an
+    existing config behaves as before, plus the reviewer checklist."""
+    raw = data.get("unverifiable_handling")
+    if raw is not None:
+        v = str(raw).strip().lower()
+        return v if v in UNVERIFIABLE_HANDLING else UNVERIFIABLE_HANDLING[0]
+    if "halt_on_inconclusive" in data:
+        return "loopback" if bool(data.get("halt_on_inconclusive")) else "checklist"
+    return UNVERIFIABLE_HANDLING[0]
+
 
 @dataclass
 class HarnessConfig:
@@ -324,11 +341,23 @@ class HarnessConfig:
     # unimplemented criterion is a production-code gap, not a test gap.
     ac_loopback_phase: str = "coding"
     max_ac_retries: int = 2
-    # Whether an INCONCLUSIVE result (a criterion nobody could verify) halts.
-    # Defaults to True — an unverified criterion is unknown, not satisfied, and
-    # is the one most likely to be broken because nothing has exercised it.
-    # Set False during rollout, when most UNVERIFIABLE findings will be gaps in
-    # the test fixture rather than in the code.
+    # What an UNVERIFIABLE criterion (no NOT_MET) does under ac_gate: blocking.
+    # UNVERIFIABLE means "no evidence", not "wrong code", so by default it never
+    # goes to coding: sending it there asks the model to change code without
+    # knowing what is wrong, and correct code gets rewritten to satisfy a gate.
+    #   test_then_checklist (default) -> "Resolve by: TEST" criteria go to
+    #       unit_testing to add a test (production code is frozen there), at most
+    #       max_unverifiable_test_retries times; "Resolve by: MANUAL" criteria,
+    #       TEST ones when unit_testing is skipped, and anything still
+    #       UNVERIFIABLE afterwards go to the PR as a reviewer checklist.
+    #   checklist  -> never loop; every UNVERIFIABLE goes to the PR checklist.
+    #   loopback   -> legacy: treated like NOT_MET (ac_loopback_phase, then halt).
+    # Unset: derived from the legacy halt_on_inconclusive when that key is in
+    # config.yaml (true -> loopback, false -> checklist), else the default.
+    unverifiable_handling: str = "test_then_checklist"
+    max_unverifiable_test_retries: int = 1
+    # Legacy switch, kept so existing config files still load. Read only when
+    # unverifiable_handling is not set (see above).
     halt_on_inconclusive: bool = True
     # Max code<->test cycles before giving up and halting for a human.
     # Guards against infinite loops burning credits.
@@ -691,6 +720,9 @@ class HarnessConfig:
             ac_loopback_phase=data.get("ac_loopback_phase", cls.ac_loopback_phase),
             max_ac_retries=int(data.get("max_ac_retries", cls.max_ac_retries)),
             halt_on_inconclusive=bool(data.get("halt_on_inconclusive", cls.halt_on_inconclusive)),
+            unverifiable_handling=_unverifiable_handling(data),
+            max_unverifiable_test_retries=int(data.get(
+                "max_unverifiable_test_retries", cls.max_unverifiable_test_retries)),
             max_validation_retries=int(data.get("max_validation_retries", cls.max_validation_retries)),
             min_coverage=float(data.get("min_coverage", cls.min_coverage)),
             coverage_scope=data.get("coverage_scope", cls.coverage_scope),

@@ -305,6 +305,13 @@ Each gate sits between phases and is enforced by the engine, not the model.
 - **AC conformance gate** — after the `validation` phase, reads
   `.harness/validation.md` and requires a verdict for every acceptance criterion:
   MET / NOT_MET / UNVERIFIABLE. Blocks only when `ac_gate: blocking`.
+  NOT_MET loops back to `coding`. UNVERIFIABLE never does (`unverifiable_handling`,
+  default `test_then_checklist`): one the validator marks `Resolve by: TEST` goes to
+  `unit_testing` to add a test; `MANUAL` ones, and anything still unverified, are
+  listed in the PR as an unticked reviewer checklist, which the service repo's
+  `ac-checklist` workflow (`docs/service repo-config/ac-checklist.yml`) fails on
+  until every box is ticked. Make that check required in branch protection to
+  block the merge.
 
 ### Advisory vs blocking
 

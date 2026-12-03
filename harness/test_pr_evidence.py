@@ -62,7 +62,10 @@ def test_evidence_section_from_gate_outputs(tmp_path):
     assert PE.PR_MARKER in body
     assert "written by the harness, not the AI" in body
     assert "built this exact code" in body               # runs_build true
-    assert "| AC-1 | MET |" in body and "| AC-2 | UNVERIFIABLE |" in body
+    assert "| AC-1 | MET |" in body and "| AC-2 | UNVERIFIABLE (needs a person) |" in body
+    # A remaining UNVERIFIABLE criterion becomes an unticked reviewer checklist item.
+    assert PE.CHECKLIST_START in body and PE.CHECKLIST_END in body
+    assert "- [ ] **AC-2**" in body
     assert body.index("| AC-1 |") < body.index("| AC-2 |")  # sorted by id
     assert "gate verdict `INCONCLUSIVE`" in body
     assert "`PASS` after 1 loop-back" in body

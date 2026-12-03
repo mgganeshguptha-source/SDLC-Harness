@@ -22,11 +22,15 @@ prompt-steps coverage matrix — a blank cell must never read as a pass.
 
 INCONCLUSIVE IS NOT PASS
 A criterion nobody could verify is unknown, not satisfied, and it is the one most
-likely to be broken precisely because nothing has ever exercised it. Whether an
-INCONCLUSIVE result halts the run is configurable (validation_gate), because on
+likely to be broken precisely because nothing has ever exercised it. How an
+INCONCLUSIVE result is handled is configurable (unverifiable_handling), because on
 a first rollout most UNVERIFIABLE findings will be gaps in the test fixture
-rather than in the code — but it defaults to halting, and the non-blocking modes
-announce themselves on every run.
+rather than in the code.
+
+UNVERIFIABLE IS NOT NOT_MET EITHER (backlog 27)
+It means "no evidence", not "wrong code", so it is not sent to coding (unless
+unverifiable_handling: loopback). Each one carries a "Resolve by" line: TEST
+goes to unit_testing to add a test, MANUAL to the PR's reviewer checklist.
 """
 from __future__ import annotations
 import re
@@ -56,6 +60,41 @@ _AC_IN_CONTEXT = re.compile(r"^[\s\-\*>\u2022]*\**\s*(AC-?[0-9]+(?:\.[0-9]+)?)\s
                             re.MULTILINE)
 _WITHDRAWN = re.compile(r"(AC-?[0-9]+(?:\.[0-9]+)?)\s*:?\s*\[WITHDRAWN\]", re.IGNORECASE)
 
+# Per-criterion detail lines written by the build-validation skill (backlog 27).
+#   **Resolve by:** TEST | MANUAL         on an UNVERIFIABLE criterion
+#   **Evidence type:** TEST | CODE-READ   on a MET criterion
+#   **Would resolve it:** <text>          on an UNVERIFIABLE criterion
+# The harness routes UNVERIFIABLE on "Resolve by": TEST -> unit_testing adds a
+# test; MANUAL -> the PR reviewer checklist. A missing line reads as MANUAL, the
+# choice that changes no code.
+_MD = r"(?:\*\*|__)?"
+_RESOLVE_BY = re.compile(r"Resolve\s*by\s*" + _MD + r"\s*:\s*" + _MD + r"\s*`?\s*(TEST|MANUAL)\b",
+                         re.IGNORECASE)
+_EVIDENCE_TYPE = re.compile(r"Evidence\s*type\s*" + _MD + r"\s*:\s*" + _MD
+                            + r"\s*`?\s*(TEST|CODE[_\- ]?READ)\b", re.IGNORECASE)
+_WOULD_RESOLVE = re.compile(r"Would\s+resolve\s+it\s*" + _MD + r"\s*:\s*" + _MD + r"\s*(.+?)"
+                            r"(?=\n\s*\n|\n\s*(?:\*\*|__)[A-Za-z]|\n#|\Z)",
+                            re.IGNORECASE | re.DOTALL)
+_ANY_HEADING = re.compile(r"^#{1,6}\s", re.MULTILINE)
+_DETAIL_CAP = 400
+
+
+def _one_line(text: str) -> str:
+    t = " ".join((text or "").split())
+    return t if len(t) <= _DETAIL_CAP else t[:_DETAIL_CAP - 3].rstrip() + "..."
+
+
+def _criterion_text(block: str) -> str:
+    """The criterion as quoted under its heading: the lines before the first
+    bold label (**Evidence:**, **Why:**, ...)."""
+    out = []
+    for ln in block.strip().splitlines():
+        if re.match(r"^\s*(?:\*\*|__)[A-Za-z]", ln):
+            break
+        if ln.strip():
+            out.append(ln.strip())
+    return _one_line(" ".join(out))
+
 
 def _ac_id(raw: str) -> str:
     """'AC4' / 'ac-4' / 'AC-4' -> 'AC-4'."""
@@ -73,6 +112,13 @@ class ValidationResult:
     met: list = field(default_factory=list)
     unvalidated: list = field(default_factory=list)  # in context.md, no verdict here
     parse_ok: bool = True
+    # UNVERIFIABLE split by its "Resolve by" line (missing -> manual).
+    unverifiable_test: list = field(default_factory=list)
+    unverifiable_manual: list = field(default_factory=list)
+    # MET on code-read evidence only (no test asserts it).
+    code_read: list = field(default_factory=list)
+    # AC id -> {"criterion", "would_resolve", "resolve_by"} for UNVERIFIABLE ones.
+    details: dict = field(default_factory=dict)
 
 
 def _norm(v: str) -> str:
@@ -120,14 +166,30 @@ def scan_validation(repo_root: Path,
     text = f.read_text(encoding="utf-8", errors="replace")
 
     met, not_met, unver = [], [], []
-    for ac, v in _AC_VERDICT.findall(text):
+    unver_test, unver_manual, code_read, details = [], [], [], {}
+    for m_ac in _AC_VERDICT.finditer(text):
+        ac, v = m_ac.group(1), m_ac.group(2)
         acu, vn = _ac_id(ac), _norm(v)
+        nxt = _ANY_HEADING.search(text, m_ac.end())
+        block = text[m_ac.end(): nxt.start() if nxt else len(text)]
         if vn == "MET":
             met.append(acu)
+            et = _EVIDENCE_TYPE.search(block)
+            if et and _norm(et.group(1)).startswith("CODE"):
+                code_read.append(acu)
         elif vn == "NOT_MET":
             not_met.append(acu)
         else:
             unver.append(acu)
+            rb = _RESOLVE_BY.search(block)
+            how = _norm(rb.group(1)) if rb else "MANUAL"
+            (unver_test if how == "TEST" else unver_manual).append(acu)
+            wr = _WOULD_RESOLVE.search(block)
+            details[acu] = {
+                "criterion": _criterion_text(block),
+                "would_resolve": _one_line(wr.group(1)) if wr else "",
+                "resolve_by": how if rb else "MANUAL (no Resolve by line)",
+            }
 
     ruled = set(met) | set(not_met) | set(unver)
     declared = _context_ac_ids(repo_root, context_dir)
@@ -157,4 +219,6 @@ def scan_validation(repo_root: Path,
         verdict=verdict,
         scanned_file=str(f),
         not_met=not_met, unverifiable=unver, met=met, unvalidated=unvalidated,
-        parse_ok=(m is not None))
+        parse_ok=(m is not None),
+        unverifiable_test=unver_test, unverifiable_manual=unver_manual,
+        code_read=code_read, details=details)

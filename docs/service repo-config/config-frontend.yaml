@@ -330,12 +330,23 @@ ac_loopback_phase: "coding"
 # How many AC-driven loopbacks before halting for a human.
 max_ac_retries: 2
 
-# Whether an UNVERIFIABLE criterion (one nothing could confirm) halts the run.
-#   false => reported, run continues (recommended during rollout: most
-#            UNVERIFIABLE findings early on are test-fixture gaps, not code gaps)
-#   true  => an unverified criterion halts (an unverified criterion is unknown,
-#            not satisfied)
-halt_on_inconclusive: false
+# What an UNVERIFIABLE criterion does (no NOT_MET) under ac_gate: blocking.
+# UNVERIFIABLE means "no evidence", not "wrong code", so it never goes to coding
+# unless you choose loopback. The validator marks each one "Resolve by: TEST"
+# (a unit test could settle it) or "Resolve by: MANUAL" (only a person can).
+#   test_then_checklist => TEST ones go to unit_testing to add a test, at most
+#                          max_unverifiable_test_retries times (production code is
+#                          frozen there); MANUAL ones, TEST ones when unit_testing
+#                          is skipped, and anything still unverified go to the PR
+#                          as a reviewer checklist. Recommended.
+#   checklist           => no loop; every UNVERIFIABLE goes to the PR checklist.
+#   loopback            => legacy: treated like NOT_MET (coding, then halt).
+# Every remaining UNVERIFIABLE criterion appears in the PR as an unticked
+# checkbox; the ac-checklist workflow (ac-checklist.yml) fails until all are ticked.
+# Replaces halt_on_inconclusive (still read if this key is absent:
+# true => loopback, false => checklist). Remove halt_on_inconclusive.
+unverifiable_handling: test_then_checklist
+max_unverifiable_test_retries: 1
 
 
 # ----------------------------------------------------------------- termination
