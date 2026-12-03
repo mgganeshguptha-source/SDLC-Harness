@@ -95,7 +95,8 @@ blocker_gate: advisory                  # advisory for early runs; switch to blo
 ac_gate: advisory                       # advisory for early runs; switch to blocking
 ac_loopback_phase: "coding"
 max_ac_retries: 2
-halt_on_inconclusive: false             # early UNVERIFIABLE = test-fixture gaps
+unverifiable_handling: test_then_checklist  # UNVERIFIABLE never goes to coding (test_then_checklist | checklist | loopback)
+max_unverifiable_test_retries: 1
 
 # ---------------------------------------------------------------- termination
 max_phase_runs: 3                              # global cap across all loop types

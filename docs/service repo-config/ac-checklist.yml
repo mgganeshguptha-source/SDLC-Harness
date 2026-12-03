@@ -1,0 +1,63 @@
+# BCBSM service repo — reviewer checklist check for harness PRs (backlog 27).
+# Copy to .github/workflows/ac-checklist.yml on the service repo's default
+# branch (master), next to SDLC-Harness.yml.
+#
+# WHAT IT DOES
+# A harness PR lists every acceptance criterion the harness could not verify as
+# an unticked checkbox between the markers below. This check fails while any of
+# those boxes is unticked, and passes again as soon as the reviewer ticks the
+# last one (editing the PR description re-runs it). PRs without the section,
+# and PRs not raised by the harness, always pass.
+#
+# MAKING IT BLOCK THE MERGE
+# On its own a failed check is only a red X. To stop a merge while boxes are
+# unticked, a repo admin adds "ac-checklist" as a required status check in the
+# branch protection rule of each base branch the harness opens PRs into. That
+# is a repo setting, not something this file or the harness can turn on.
+#
+# Self-contained: no checkout, no engine or toolkit access needed. The PR body
+# is read from the event payload through an environment variable, never pasted
+# into the script, so text in the description cannot run as code.
+name: ac-checklist
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  ac-checklist:
+    name: ac-checklist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every unverified criterion has been checked by a reviewer
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          head = os.environ.get("HEAD_REF", "")
+          body = os.environ.get("PR_BODY", "") or ""
+          if not head.startswith("harness/"):
+              print(f"Not a harness PR ({head}) - nothing to check.")
+              sys.exit(0)
+          start, end = "<!-- harness:ac-checklist -->", "<!-- /harness:ac-checklist -->"
+          if start not in body:
+              print("No reviewer checklist in this PR - every criterion was verified by the harness.")
+              sys.exit(0)
+          section = body.split(start, 1)[1].split(end, 1)[0]
+          open_items = [ln.strip() for ln in section.splitlines()
+                        if re.match(r"^\s*[-*]\s+\[ \]", ln)]
+          done = [ln for ln in section.splitlines() if re.match(r"^\s*[-*]\s+\[[xX]\]", ln)]
+          if open_items:
+              print(f"{len(open_items)} criterion(s) still to be checked by a reviewer "
+                    f"({len(done)} ticked):")
+              for ln in open_items:
+                  print("  " + ln)
+              print("Check each one, tick its box in the PR description, and this check re-runs.")
+              sys.exit(1)
+          print(f"All {len(done)} reviewer checklist item(s) ticked.")
+          PY
