@@ -39,6 +39,7 @@ RELEASE_FILES = {
     412: ["src/main/java/owner/Owner.java", "src/main/java/owner/OwnerController.java"],
     418: ["src/main/resources/application.yml"],
 }
+OTHER_FILES = {("other-org/mobile-app", 7): ["src/app/owner.service.ts"]}
 
 
 def _doc(files_section: str) -> str:
@@ -61,11 +62,21 @@ def _doc(files_section: str) -> str:
 
 FILES_TABLE = (
     "### Files the recommended option changes\n\n"
-    "| File | Change | Why this file must change |\n"
-    "|---|---|---|\n"
-    "| `src/main/java/owner/Owner.java:42` | edit getFullName | holds the defect |\n"
-    "| `src/main/java/util/NameFormatter.java` | edit join() | the shared formatter drops nulls |\n"
-    "| `src/test/java/owner/OwnerTest.java` | add test | regression test for the bug |\n"
+    "| Repository | File | Change | Why this file must change |\n"
+    "|---|---|---|---|\n"
+    "| this repo | `src/main/java/owner/Owner.java:42` | edit getFullName | holds the defect |\n"
+    "| this repo | `src/main/java/util/NameFormatter.java` | edit join() | the shared formatter drops nulls |\n"
+    "| this repo | `src/test/java/owner/OwnerTest.java` | add test | regression test for the bug |\n"
+)
+# The fix in other repos: one file inside that repo's release PR, one not,
+# and a repo with no release PRs at all.
+MULTI_TABLE = (
+    "### Files the recommended option changes\n\n"
+    "| Repository | File | Change | Why this file must change |\n"
+    "|---|---|---|---|\n"
+    "| other-org/mobile-app | `src/app/owner.service.ts` | edit | maps the name |\n"
+    "| mobile-app | `src/app/name.pipe.ts` | edit | the pipe drops the last name |\n"
+    "| other-org/shared-lib | `src/Names.java` | edit | null handling |\n"
 )
 
 
@@ -84,6 +95,8 @@ class ScriptedExecutor:
 
 
 def _fake_fetch(repo, number):
+    if (repo, number) in OTHER_FILES:
+        return list(OTHER_FILES[(repo, number)])
     assert repo == "acme/member-portal", repo
     if number not in RELEASE_FILES:
         raise RuntimeError(f"{repo}#{number}: not found, or the token cannot read it")
@@ -141,7 +154,7 @@ def test_parse_line_forms():
     assert len(RS.parse_line("Release PRs: #5, #5, 5")) == 1
 
 
-def test_resolve_keeps_only_this_folder_and_this_repo():
+def test_resolve_strips_this_folder_and_fetches_other_repos():
     os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
     try:
         def fetch(repo, n):
@@ -157,21 +170,31 @@ def test_resolve_keeps_only_this_folder_and_this_repo():
         os.environ.pop("GITHUB_REPOSITORY", None)
     assert s["status"] == RS.RESOLVED
     assert s["files"] == ["pom.xml", "src/main/A.java"]
-    assert s["other_repos"] == ["acme/other#2"]
-    assert s["prs"] == [{"number": 1, "files": 2}]
+    # Another repo's PR is fetched too, its paths kept from the git root.
+    assert s["files_by_repo"]["acme/other"] == ["other/B.java", "svc/pom.xml",
+                                                "svc/src/main/A.java"]
+    assert sorted(s["prs"], key=lambda p: p["number"]) == [
+        {"repo": "acme/member-portal", "number": 1, "files": 2},
+        {"repo": "acme/other", "number": 2, "files": 3}]
 
 
 def test_fix_files_parsing():
-    rows = RS.fix_files(_doc(FILES_TABLE))
+    rows = RS.fix_files(_doc(FILES_TABLE), "acme/member-portal")
+    assert {r["repo"] for r in rows} == {"acme/member-portal"}
     assert [r["file"] for r in rows] == ["src/main/java/owner/Owner.java",
                                          "src/main/java/util/NameFormatter.java",
                                          "src/test/java/owner/OwnerTest.java"]
     assert RS.fix_files(_doc("### Files the recommended option changes\n\nNone.\n")) == []
     assert RS.fix_files(_doc("")) is None
     # The template's placeholder row is not a file.
-    tpl = ("### Files the recommended option changes\n\n| File | Change | Why |\n|---|---|---|\n"
-           "| `<path>` | <change> | <why> |\n")
+    tpl = ("### Files the recommended option changes\n\n| Repository | File | Change | Why |\n"
+           "|---|---|---|---|\n| <owner/name> | `<path>` | <change> | <why> |\n")
     assert RS.fix_files(_doc(tpl)) is None
+    # An old-style table (no Repository column) is all in this repo.
+    old = ("### Files the recommended option changes\n\n| File | Change | Why |\n|---|---|---|\n"
+           "| `a/B.java` | edit | x |\n")
+    assert RS.fix_files(_doc(old), "o/r") == [{"repo": "o/r", "file": "a/B.java",
+                                               "change": "edit", "why": "x"}]
 
 
 # ------------------------------------------------------------ end to end
@@ -179,18 +202,20 @@ def test_out_of_scope_file_is_flagged_in_document_and_pr():
     run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
     assert run.status == "done", (run.status, run.halt_detail)
     assert run.release_scope["status"] == RS.RESOLVED
-    assert run.release_scope["flagged"] == ["src/main/java/util/NameFormatter.java"]
-    assert run.release_scope["other_repos"] == ["other-org/mobile-app#7"]
+    assert run.release_scope["flagged"] == ["acme/member-portal:src/main/java/util/NameFormatter.java"]
+    assert run.release_scope["fix_repos"] == ["acme/member-portal"]
     pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
     assert pub.count(RS.BLOCK_BEGIN) == 1
     # Directly under the stamp, so the reviewer sees it first.
     assert pub.index(AN.STAMP_END) < pub.index(RS.BLOCK_BEGIN) < pub.index("## 4. Root cause")
     blk = pub[pub.index(RS.BLOCK_BEGIN):pub.index(RS.BLOCK_END)]
     assert "1 file(s) the fix would change are outside" in blk
-    assert "`src/main/java/util/NameFormatter.java` | existing | the shared formatter drops nulls | Approve / Reject" in blk
-    assert "Inside the release: `src/main/java/owner/Owner.java`" in blk
+    assert ("| acme/member-portal | `src/main/java/util/NameFormatter.java` | existing "
+            "| the shared formatter drops nulls | Approve / Reject |") in blk
+    assert "Inside the release: `src/main/java/owner/Owner.java` (acme/member-portal)" in blk
     assert "Test files" in blk and "OwnerTest.java" in blk
-    assert "other-org/mobile-app#7" in blk
+    assert "other-org/mobile-app#7 (1 files)" in blk
+    assert RS.fix_repos(pub) == ["acme/member-portal"]
     body = (hd / "pr-body.md").read_text(encoding="utf-8")
     assert "Release scope: 1 file(s) outside the release" in body
     assert "a file marked Reject must not be changed" in body
@@ -198,7 +223,7 @@ def test_out_of_scope_file_is_flagged_in_document_and_pr():
 
 def test_all_inside_scope_flags_nothing():
     table = FILES_TABLE.replace(
-        "| `src/main/java/util/NameFormatter.java` | edit join() | the shared formatter drops nulls |\n", "")
+        "| this repo | `src/main/java/util/NameFormatter.java` | edit join() | the shared formatter drops nulls |\n", "")
     run, repo, hd, ex = _drive(_doc(table), STORY_PRS)
     assert run.status == "done"
     assert run.release_scope["flagged"] == []
@@ -224,7 +249,7 @@ def test_unreadable_pr_halts_before_the_model():
 
 def test_no_line_means_not_checked_and_said_so():
     for story in (STORY_NO_LINE, STORY_NONE):
-        run, repo, hd, ex = _drive(_doc(""), story)   # no file list needed
+        run, repo, hd, ex = _drive(_doc(FILES_TABLE), story)
         assert run.status == "done", (run.status, run.halt_detail)
         pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
         assert "not checked against a release" in pub
@@ -253,11 +278,16 @@ def test_prompt_carries_release_files():
         repo, hd = _setup(d)
         run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis",
                        mode="analysis",
-                       release_scope={"status": RS.RESOLVED, "prs": [{"number": 412, "files": 2}],
-                                      "files": RELEASE_FILES[412], "other_repos": []})
+                       release_scope={"status": RS.RESOLVED, "repo": "acme/member-portal",
+                                      "prs": [{"repo": "acme/member-portal", "number": 412, "files": 2},
+                                              {"repo": "other-org/mobile-app", "number": 7, "files": 1}],
+                                      "files_by_repo": {"acme/member-portal": RELEASE_FILES[412],
+                                                        "other-org/mobile-app": ["src/app/owner.service.ts"]}})
         p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
         assert "RELEASE SCOPE" in p and "src/main/java/owner/OwnerController.java" in p
-        assert RS.FILES_HEADING in p
+        assert "other-org/mobile-app#7" in p and "src/app/owner.service.ts" in p
+        assert RS.FILES_HEADING in p and "| Repository | File |" in p
+        assert "WHERE THE FIX BELONGS" in p
 
 
 def test_build_run_is_bound_by_the_approved_analysis():
@@ -282,7 +312,9 @@ def _approved(repo, decision_cell):
            "story_sha256": "h", "run_id": "1", "actor": "a"}
     scope = {"status": RS.RESOLVED, "prs": [{"number": 412, "files": 2}],
              "files": RELEASE_FILES[412], "other_repos": []}
-    res = RS.check(_doc(FILES_TABLE), scope, repo,
+    scope["repo"] = "acme/member-portal"
+    scope["files_by_repo"] = {"acme/member-portal": RELEASE_FILES[412]}
+    res = RS.check(_doc(FILES_TABLE), scope, repo, this_repo="acme/member-portal",
                    is_test=HarnessConfig.load(repo / ".harness", repo_root=repo).is_test_file)
     text = RS.insert_block(AN.stamped(_doc(FILES_TABLE), src), RS.block(scope, res), AN.STAMP_END)
     text = text.replace("| Approve / Reject |", f"| {decision_cell} |")
@@ -298,10 +330,13 @@ def test_decisions_are_read():
         for cell, want in (("Approve / Reject", "undecided"), ("Approve", "approve"),
                            ("**Reject** - keep it out", "reject"), ("", "undecided")):
             text = _approved(repo, cell)
-            assert RS.decisions(text) == {"src/main/java/util/NameFormatter.java": want}, cell
+            assert RS.decisions_for(text, "acme/member-portal") == {
+                "src/main/java/util/NameFormatter.java": want}, cell
+            assert RS.decisions_for(text, "other-org/mobile-app") == {}
 
 
 def _sm_build(repo, hd):
+    os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
     sm = StateMachine(ScriptedExecutor(""), hd, repo_root=repo, log=lambda *a: None)
     run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context")
     return sm, run
@@ -415,6 +450,152 @@ def test_build_halts_when_the_analysis_story_still_holds_template_text():
         run.story_path = "stories/PC-9/PC-9-analysis.md"
         run.story = _doc(FILES_TABLE)
         assert sm._prepare_release_scope(run, phase_by_id("context")) is False
+
+
+# ------------------------------------------------------- the fix in other repos
+def test_fix_in_other_repos_is_located_and_checked_per_repo():
+    run, repo, hd, ex = _drive(_doc(MULTI_TABLE), STORY_PRS)
+    assert run.status == "done", (run.status, run.halt_detail)
+    assert run.release_scope["fix_repos"] == ["other-org/mobile-app", "other-org/shared-lib"]
+    assert run.release_scope["flagged"] == ["other-org/mobile-app:src/app/name.pipe.ts",
+                                            "other-org/shared-lib:src/Names.java"]
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    assert RS.fix_repos(pub) == ["other-org/mobile-app", "other-org/shared-lib"]
+    blk = pub[pub.index(RS.BLOCK_BEGIN):pub.index(RS.BLOCK_END)]
+    assert "Inside the release: `src/app/owner.service.ts` (other-org/mobile-app)" in blk
+    assert "| other-org/shared-lib (no release PRs in this repo) | `src/Names.java` | not checked" in blk
+    assert "Each repo is built by its own build run" in blk
+    body = (hd / "pr-body.md").read_text(encoding="utf-8")
+    assert "Fix location: the fix changes `other-org/mobile-app`, `other-org/shared-lib`" in body
+
+
+def test_build_in_a_repo_the_fix_does_not_change_halts():
+    from phases import phase_by_id
+    run, repo, hd, ex = _drive(_doc(MULTI_TABLE), STORY_PRS)
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as d:
+        repo2, hd2 = _setup(d)
+        sm, brun = _sm_build(repo2, hd2)           # runs in acme/member-portal
+        brun.story_path = "stories/PC-9/PC-9-analysis.md"
+        brun.story = pub
+        assert sm._prepare_release_scope(brun, phase_by_id("context")) is True
+        assert brun.halt_gate == HG.RELEASE_SCOPE and "other-org/mobile-app" in brun.halt_detail
+        # The same document in the repo it names: no location halt. (Its own
+        # flagged row is still undecided, so that check stops it instead.)
+        os.environ["GITHUB_REPOSITORY"] = "other-org/mobile-app"
+        rel = AN.doc_rel(HarnessConfig(), "PC-9")
+        (repo2 / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo2 / rel).write_text(pub, encoding="utf-8")
+        sm = StateMachine(ScriptedExecutor(""), hd2, repo_root=repo2, log=lambda *a: None)
+        brun = RunState(feature_id="PC-9", story=pub, current_phase="context",
+                        story_path=rel)
+        assert sm._prepare_release_scope(brun, phase_by_id("context")) is True
+        assert "undecided" in brun.halt_detail
+        (repo2 / rel).write_text(pub.replace("| Approve / Reject |", "| Approve |"), encoding="utf-8")
+        brun = RunState(feature_id="PC-9", story=pub, current_phase="context", story_path=rel)
+        assert sm._prepare_release_scope(brun, phase_by_id("context")) is False
+    os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+# ------------------------------------------------- reference repos in analysis
+REPO_LIST = ("default_branch: master\nrepos:\n" + "".join(
+    f"  - name: other-org/svc{i}\n" for i in range(1, 7)))
+
+
+def test_reference_repo_limit_by_mode():
+    cfg = HarnessConfig()
+    assert cfg.reference_repo_limit("build") == 3
+    assert cfg.reference_repo_limit(None) == 3
+    assert cfg.reference_repo_limit("analysis") == 5
+    with tempfile.TemporaryDirectory() as d:
+        hd = Path(d) / ".harness"
+        hd.mkdir()
+        (hd / "config.yaml").write_text("reference_repos_max: 2\n"
+                                        "reference_repos_max_analysis: 8\n", encoding="utf-8")
+        c = HarnessConfig.load(hd)
+        assert c.reference_repo_limit("build") == 2 and c.reference_repo_limit("analysis") == 8
+
+
+def _ref_doc(n):
+    lines = "".join(f"REFERENCE REPO NEEDED: other-org/svc{i} — follow the call\n"
+                    for i in range(1, n + 1))
+    return _doc(FILES_TABLE).replace("## 7. Impact", lines + "\n## 7. Impact")
+
+
+def _ref_sm(d, doc, mode):
+    import reference_repos as RR
+    repo, hd = _setup(d)
+    (repo / ".harness/repo_list.yaml").write_text(REPO_LIST, encoding="utf-8")
+    (repo / ANALYSIS_DOC).parent.mkdir(parents=True, exist_ok=True)
+    (repo / ANALYSIS_DOC).write_text(doc, encoding="utf-8")
+    sm = StateMachine(ScriptedExecutor(doc), hd, repo_root=repo, log=lambda *a: None)
+    run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis", mode=mode)
+    return sm, run, RR
+
+
+def test_analysis_asks_for_and_gets_up_to_five_repos():
+    from phases import phase_by_id
+    import reference_repos as RR
+    old = RR.clone
+    RR.clone = lambda entry, root: "abc1234"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            sm, run, _ = _ref_sm(d, _ref_doc(5), "analysis")
+            assert sm._reference_request(run, phase_by_id("bug_analysis"), 0) is True
+            assert run.status == "running" and run.current_phase == "bug_analysis"
+            assert [r["repo"] for r in run.reference_repos] == [
+                f"other-org/svc{i}" for i in range(1, 6)]
+            assert "bug-analysis.md" in run.last_feedback
+        with tempfile.TemporaryDirectory() as d:
+            sm, run, _ = _ref_sm(d, _ref_doc(6), "analysis")
+            assert sm._reference_request(run, phase_by_id("bug_analysis"), 0) is True
+            assert run.halt_gate == HG.REFERENCE_REPO
+            assert "reference_repos_max_analysis" in run.halt_detail
+    finally:
+        RR.clone = old
+
+
+def test_build_context_keeps_the_limit_of_three():
+    from phases import phase_by_id
+    import reference_repos as RR
+    old = RR.clone
+    RR.clone = lambda entry, root: "abc1234"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            repo, hd = _setup(d)
+            (repo / ".harness/repo_list.yaml").write_text(REPO_LIST, encoding="utf-8")
+            ctx = repo / "docs/context"
+            ctx.mkdir(parents=True)
+            (ctx / "PC-9-context.md").write_text("".join(
+                f"REFERENCE REPO NEEDED: other-org/svc{i} — x\n" for i in range(1, 5)),
+                encoding="utf-8")
+            cfg = HarnessConfig.load(hd)
+            if cfg.context_output_dir != "docs/context":
+                (repo / cfg.context_output_dir).mkdir(parents=True, exist_ok=True)
+                (ctx / "PC-9-context.md").rename(repo / cfg.context_output_dir / "PC-9-context.md")
+            sm = StateMachine(ScriptedExecutor(""), hd, repo_root=repo, log=lambda *a: None)
+            run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context")
+            assert sm._reference_request(run, phase_by_id("context"), 0) is True
+            assert run.halt_gate == HG.REFERENCE_REPO and "limit of 3" in run.halt_detail
+    finally:
+        RR.clone = old
+
+
+def test_analysis_prompt_offers_other_repos_with_its_limit():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        (repo / ".harness/repo_list.yaml").write_text(REPO_LIST, encoding="utf-8")
+        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis",
+                       mode="analysis")
+        p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
+        assert "OTHER REPOS YOU CAN ASK FOR" in p and "at most 5" in p
+        assert "other-org/svc6" in p
+        run.reference_repos = [{"repo": "other-org/svc1", "branch": "master",
+                                "commit": "abc", "source": "default", "reason": "x"}]
+        p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
+        assert "REFERENCE REPOS" in p and "<repo>:<path>:<line>" in p
 
 
 if __name__ == "__main__":

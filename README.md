@@ -71,6 +71,18 @@ file**: a root-cause and impact analysis. It changes no code.
 |-------|-----------|-----------|-------------------|
 | `bug_analysis` | Reads the bug report (`stories/<feature_id>.md`), its evidence in `stories/<feature_id>/` (stack trace, logs, screenshots) and the code, with the toolkit's `analyze-bug` skill and template | `.harness/bug-analysis.md` only | `.harness/bug-analysis.md` |
 
+**Other repos.** BCBSM services are one repo per layer, so a bug's cause can sit
+in another service. The analysis phase is offered the repos in
+`.harness/repo_list.yaml`. When the execution path leaves this repo, it writes
+`REFERENCE REPO NEEDED: <repo> — <why>`; the harness clones those repos
+read-only (shallow, listed branch) and runs the phase once more to follow the
+bug into them and decide which repo the fix belongs in. Up to
+`reference_repos_max_analysis` repos per run (default 5; build runs use
+`reference_repos_max`, default 3). The limit bounds clone and phase time, not
+tokens: the prompt carries only repo names and paths, and the model reads only
+the files it opens. Give `bug_analysis` enough `phase_timeouts` for the second
+pass.
+
 What the harness does after the phase, in code (`analysis.py`):
 
 1. **Analysis gate.** An open `[NEEDS CLARIFICATION]` line in the document means
@@ -86,12 +98,14 @@ What the harness does after the phase, in code (`analysis.py`):
 4. **Release scope** (`release_scope.py`). When the bug report has a
    `**Release PRs:** #412, #418` line, the harness fetches the files those pull
    requests changed (before the model runs; an unreadable PR halts) and compares
-   them with the document's *Files the recommended option changes* table. Every
-   application file outside the release is listed in a **Release scope check**
-   section under the stamp, with a reviewer decision (`Approve / Reject`) per
-   file, and in the PR checklist. Test files are listed, not flagged. A missing
-   file list halts (`release_scope`). With no line, or `None`, the check is not
-   run and the document says so.
+   them with the document's *Files the recommended option changes* table, repo
+   by repo (`owner/repo#77` lines fetch other repos' PRs). Every application
+   file outside the release is listed in a **Release scope check** section under
+   the stamp, with a reviewer decision (`Approve / Reject`) per file, and in the
+   PR checklist; a file in a repo with no release PRs is outside the release.
+   Test files are listed, not flagged. The same section records the repos the
+   fix changes. A missing files table halts (`release_scope`). With no line, or
+   `None`, nothing is flagged and the document says so.
 5. **Pull request.** The workflow opens a PR from
    `harness/<feature>/analysis-<actor>-<date>-<run_id>` carrying exactly that file.
 
@@ -106,15 +120,21 @@ the suggested fix, use its acceptance criteria and respect its release-scope
 decisions. Deterministic checks back that up: the build run halts before
 `context` when a criterion still holds template text, the fix or criteria
 section is missing, or a flagged file has no decision; and after `coding` when
-the run changed a file the reviewer rejected or left undecided.
+the run changed a file the reviewer rejected or left undecided. A build run
+changes only the repo it runs in: when the document puts the fix in another
+repo, the run halts before `context` and says where to run it (copy the
+document to that repo's `stories/<feature_id>/<feature_id>-analysis.md`). When
+the fix spans repos, run one build per repo in the document's order; each run
+enforces only its own repo's release-scope decisions.
 
 Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory
 contract line and `.harness/repo_list.yaml` apply as in build mode.
 
 **Not built yet** (next steps): engine-side evidence collection (callers of the
-code a fix touches) and the evidence gates that rest on it; reading other
-repositories; a check in the build run that the code the analysis cites has not
+code a fix touches) and the evidence gates that rest on it; copying the
+analysis to the other repos a fix spans (done by hand today); a check in the
+build run that the code the analysis cites has not
 changed since; a check that the build run's changed files stay inside the
 release plus the approved files (today only rejected or undecided flagged files
 are blocked, and files the analysis never listed are not). Do not use analysis
@@ -421,7 +441,7 @@ Flat package under `harness/`.
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
-| `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase asks for it, read-only, for that phase only |
+| `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase (build) or bug_analysis phase (analysis) asks for it, read-only, for that phase only; limit per run from `reference_repos_max` / `reference_repos_max_analysis` |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |
 | `tests_written.py` | #7: `unit_testing` must write a test or give a reason in `.harness/no-tests.md` |

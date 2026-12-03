@@ -304,6 +304,13 @@ stall_timeout: 180
 phase_timeouts:
   context: 600
   prompt_steps: 600
+  bug_analysis: 900      # analysis mode; may run twice when it reads other repos
+
+# Most other repos (from .harness/repo_list.yaml) one run may clone and read.
+# Build runs read them in context; analysis runs in bug_analysis, to follow a
+# bug across services. Bounds clone and phase time, not tokens.
+reference_repos_max: 3
+reference_repos_max_analysis: 5
 
 # On a review MISS (reviewer reports issues), which phase to loop back to.
 review_loopback_phase: "coding"

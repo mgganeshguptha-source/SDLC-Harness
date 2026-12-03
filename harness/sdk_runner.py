@@ -1438,8 +1438,17 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         "if the answer leaves it open, quoting what is still missing.\n"
     ) if _asked_block else ""
     from reference_repos import prompt_block as _reference_prompt
-    _reference_block = (_reference_prompt(repo_root, getattr(run, "reference_repos", None) or [])
-                        if phase.id == "context" else "")
+    _reference_block = ""
+    if phase.id in ("context", "bug_analysis"):
+        try:
+            from config import HarnessConfig as _HCref
+            _ref_limit = _HCref.load(Path(repo_root) / ".harness").reference_repo_limit(
+                getattr(run, "mode", None))
+        except Exception:
+            _ref_limit = 3
+        _reference_block = _reference_prompt(
+            repo_root, getattr(run, "reference_repos", None) or [], limit=_ref_limit,
+            analysis=(phase.id == "bug_analysis"))
     _story_ref = (f"{run.story_path or 'story'} @ {(run.story_sha256 or '')[:12]}"
                   .strip(" @"))
     _proposal_dir = f"{rr}/.harness/toolkit-proposal"
@@ -1515,9 +1524,9 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         "quoting what is still missing.\n"
     ) if _asked_block else ""
 
-    from release_scope import prompt_block as _release_scope_prompt
-    _release_scope_block = (_release_scope_prompt(getattr(run, "release_scope", None))
-                            if phase.id == "bug_analysis" else "")
+    from release_scope import prompt_block as _release_scope_prompt, FILES_TABLE_RULE
+    _release_scope_block = ((_release_scope_prompt(getattr(run, "release_scope", None))
+                             + FILES_TABLE_RULE) if phase.id == "bug_analysis" else "")
     # BUILD run after an approved analysis: the merged document is in the story
     # folder (and attached). Make its decisions binding on the phases that plan
     # and write the fix.
@@ -1585,6 +1594,12 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"regression item that must hold). Do not leave template text in "
             f"either section; the harness does not publish a document without them.\n"
             f"{_release_scope_block}"
+            f"{_reference_block}"
+            f"WHERE THE FIX BELONGS. The cause, and so the fix, may be in another "
+            f"repo than this one. Give every row of the files table its Repository. "
+            f"When more than one repo must change, order the table's rows by repo "
+            f"in the order the repos must be built (provider before consumer) and "
+            f"say why in the recommendation.\n"
             f"Leave the template's lead approval section unfilled; the reviewer "
             f"fills it. Do not write a commit id or branch name: the harness "
             f"records the analysed source itself.\n"

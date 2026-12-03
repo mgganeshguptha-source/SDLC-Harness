@@ -76,7 +76,7 @@ from pathlib import Path
 # (unit-test runs).
 # v12: model_stalls (model requests that never returned, stall_guard.py) and
 # compile_fix_runs (compile-fix runs of coding, not counted in max_phase_runs).
-# v13: release_scope_status / release_scope_prs / release_scope_flagged
+# v13: release_scope_status / release_scope_prs / release_scope_flagged / fix_repos
 # (analysis mode, release_scope.py) and the release_scope halt gate.
 SCHEMA_VERSION = 13
 

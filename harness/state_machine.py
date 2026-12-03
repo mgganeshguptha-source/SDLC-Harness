@@ -663,7 +663,10 @@ class StateMachine:
         # Context asked for another repo: clone it and run context once more,
         # BEFORE the clarification and feasibility gates. The repo may well
         # answer what this pass could only ask.
-        if phase.id == "context" and code in (ExitCode.OK, ExitCode.AWAITING_APPROVAL):
+        # Analysis mode does the same in bug_analysis, before the analysis gate:
+        # the other repo may hold the root cause this pass could only suspect.
+        if phase.id in ("context", "bug_analysis") and \
+                code in (ExitCode.OK, ExitCode.AWAITING_APPROVAL):
             if self._reference_request(run, phase, _phase_started):
                 return run
 
@@ -2058,7 +2061,10 @@ class StateMachine:
             _text = doc.read_text(encoding="utf-8", errors="replace")
         except OSError:
             _text = ""
-        _res = RS.check(_text, _scope, self.repo_root, is_test=_is_test)
+        import reference_repos as _RRg
+        _this = RS.this_repository(self.repo_root)
+        _res = RS.check(_text, _scope, self.repo_root, is_test=_is_test, this_repo=_this,
+                        clone_root=lambda r: _RRg.clone_path(self.repo_root, r))
         if not _res["ok"]:
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
             self.log(f"  ! RELEASE SCOPE — {_res['problem']}. The document was NOT "
@@ -2066,18 +2072,22 @@ class StateMachine:
                      f"again and must list the files.")
             run.status = "halted"
             run.halt_gate = HG.RELEASE_SCOPE
-            run.halt_detail = "analysis: no list of the fix's files"
+            run.halt_detail = "analysis: no table of the fix's files"
             run.save(self.harness_dir)
             return True
+        _scope["fix_repos"] = list(_res["repos"])
+        run.release_scope = _scope
+        if _res["repos"]:
+            self.log("  [fix-location] the fix changes files in: " + ", ".join(_res["repos"]))
         if _scope.get("status") == RS.RESOLVED:
-            _scope["flagged"] = [f["file"] for f in _res["flagged"]]
+            _scope["flagged"] = [f"{f['repo']}:{f['file']}" for f in _res["flagged"]]
             run.release_scope = _scope
             if _res["flagged"]:
                 self.log(f"  [release-scope] {len(_res['flagged'])} file(s) the fix "
                          f"would change are OUTSIDE the release PRs — flagged for the "
                          f"reviewer:")
                 for f in _res["flagged"]:
-                    self.log("      • " + f["file"])
+                    self.log(f"      • {f['repo']}: {f['file']}")
             else:
                 self.log("  [release-scope] every application file the fix changes "
                          "is inside the release PRs")
@@ -2187,6 +2197,24 @@ class StateMachine:
                     run.halt_detail = ("analysis story: " + "; ".join(_bp))[:200]
                     run.save(self.harness_dir)
                     return True
+            # The analysis may put the fix in another repo. This build run can
+            # change only its own repo, so it stops and says where to run.
+            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+                _where = RS.fix_repos(run.story or "")
+                _me = RS.this_repository(self.repo_root)
+                if _where and _me and RS.short(_me) not in [RS.short(w) for w in _where]:
+                    self.log(f"  ! FIX LOCATION — the approved analysis {run.story_path} "
+                             f"puts the fix in {', '.join(_where)}, not in {_me}.")
+                    self.log("    Run the build in that repo instead: copy this document "
+                             "to its story folder as "
+                             f"stories/{run.feature_id}/{run.feature_id}-analysis.md on "
+                             "its story branch, then start the build run there. A build "
+                             "run changes only the repo it runs in.")
+                    run.status = "halted"
+                    run.halt_gate = HG.RELEASE_SCOPE
+                    run.halt_detail = ("analysis puts the fix in " + ", ".join(_where))[:200]
+                    run.save(self.harness_dir)
+                    return True
             open_rows = sorted(f for f, d in dec.items() if d == "undecided")
             if open_rows:
                 self.log(f"  ! RELEASE SCOPE — the approved analysis {rel} flags "
@@ -2264,10 +2292,11 @@ class StateMachine:
         return True
 
     def _prepare_reference_repos(self, run: RunState, phase: Phase) -> bool:
-        """Only context reads these repos: later phases start with them gone, and
-        context re-entered on a new runner gets them back. True when it HALTED."""
+        """Only context (build) or bug_analysis (analysis) reads these repos:
+        later phases start with them gone, and the phase re-entered on a new
+        runner gets them back. True when it HALTED."""
         import reference_repos as RR
-        if phase.id != "context":
+        if phase.id not in ("context", "bug_analysis"):
             if RR.remove_clones(self.repo_root):
                 self.log("  [reference] clones removed; later phases use the context file")
             return False
@@ -2295,9 +2324,17 @@ class StateMachine:
         from clarification import _newest_context_file
         from config import HarnessConfig as _HCrr
         cfg = _HCrr.load(self.harness_dir)
-        f = _newest_context_file(self.repo_root, cfg.context_output_dir, started)
+        analysis = phase.id == "bug_analysis"
+        if analysis:
+            import analysis as _ANrr
+            f = _ANrr.workspace_doc(self.repo_root)
+            if not f.is_file():
+                return False
+        else:
+            f = _newest_context_file(self.repo_root, cfg.context_output_dir, started)
         if f is None:
             return False
+        limit = cfg.reference_repo_limit(getattr(run, "mode", None))
         have = {r["repo"].lower() for r in run.reference_repos}
         have |= {n.rsplit("/", 1)[-1] for n in have}
         asked = [q for q in RR.parse_requests(f.read_text(encoding="utf-8", errors="replace"))
@@ -2313,10 +2350,13 @@ class StateMachine:
         except ValueError as e:
             return self._reference_halt(run, str(e))
         names = ", ".join(q["repo"] for q in asked)
-        if len(asked) + len(run.reference_repos) > RR.MAX_PER_RUN:
+        if len(asked) + len(run.reference_repos) > limit:
+            key = "reference_repos_max_analysis" if analysis else "reference_repos_max"
             return self._reference_halt(
-                run, f"Context asked for {names}, over the limit of {RR.MAX_PER_RUN} "
-                     f"repos per run. Narrow the story, or split it.")
+                run, f"{phase.id} asked for {names}, over the limit of {limit} repos "
+                     f"per run ({key} in .harness/config.yaml). "
+                     + ("Raise the limit, or narrow the bug report to the path that "
+                        "matters." if analysis else "Narrow the story, or split it."))
         chosen = []
         for q in asked:
             entry = RR.find(entries or [], q["repo"])
@@ -2340,11 +2380,20 @@ class StateMachine:
         run.iterations["__reference_pass__"] = 1
         run.iterations[phase.id] = 0
         run.approvals[phase.id] = "rejected"
-        run.last_feedback = (
-            "You asked for other repos and they are now checked out; see REFERENCE "
-            f"REPOS below. Read your previous context file, {f.name}, then write a new, "
-            "complete context file that fills only that gap. Keep what still holds, and "
-            "drop any question those repos answer.")
+        if analysis:
+            run.last_feedback = (
+                "You asked for other repos and they are now checked out; see REFERENCE "
+                "REPOS below. Read your previous analysis document, .harness/bug-analysis.md, "
+                "follow the bug into those repos, then write the complete document again: "
+                "update the execution path, root cause, impact and fix with what they show, "
+                "state which repo the fix belongs in, keep what still holds, and drop any "
+                "question those repos answer. Remove the REFERENCE REPO NEEDED lines.")
+        else:
+            run.last_feedback = (
+                "You asked for other repos and they are now checked out; see REFERENCE "
+                f"REPOS below. Read your previous context file, {f.name}, then write a new, "
+                "complete context file that fills only that gap. Keep what still holds, and "
+                "drop any question those repos answer.")
         run.current_phase = phase.id
         run.status = "running"
         run.save(self.harness_dir)
