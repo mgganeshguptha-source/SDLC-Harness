@@ -207,7 +207,7 @@ def test_validation_failure_loops_back_rather_than_halting():
     with tempfile.TemporaryDirectory() as d:
         hd = _hd(d)
         (hd / "config.yaml").write_text(
-            "validation_loopback_phase: coding\nmax_validation_retries: 2\n",
+            "validation_loopback_phase: coding\nmax_build_test_fix_retries: 2\n",
             encoding="utf-8")
         sm = _sm(ScriptedExecutor(), hd, validator=_fail_validator)
         run = _new_run()
@@ -233,7 +233,7 @@ def test_validation_retry_cap_halts():
     with tempfile.TemporaryDirectory() as d:
         hd = _hd(d)
         (hd / "config.yaml").write_text(
-            "validation_loopback_phase: coding\nmax_validation_retries: 2\n",
+            "validation_loopback_phase: coding\nmax_build_test_fix_retries: 2\n",
             encoding="utf-8")
         sm = _sm(ScriptedExecutor(), hd, validator=_fail_validator)
         run = _drive(sm, _new_run())

@@ -74,7 +74,9 @@ from pathlib import Path
 # (build and unit-test runs with a baseline), unit_test_failing_in_scope /
 # unit_test_repair_failing / unit_test_failing_repaired / unit_test_failing_restored
 # (unit-test runs).
-SCHEMA_VERSION = 11
+# v12: model_stalls (model requests that never returned, stall_guard.py) and
+# compile_fix_runs (compile-fix runs of coding, not counted in max_phase_runs).
+SCHEMA_VERSION = 12
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -196,6 +198,10 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         # --- flow ---
         "phases_run": len(getattr(run, "completed_phases", None) or []),
         "phase_seq": _phase_sequence(run),
+        # Model requests that never returned and were retried / gave up (B9).
+        "model_stalls": _stall_count(run),
+        # Compile-fix runs of coding (not counted against max_phase_runs, #15).
+        "compile_fix_runs": int(getattr(run, "compile_attempts", 0) or 0),
         "loopback_review": getattr(run, "review_attempts", 0),
         "loopback_coverage": getattr(run, "coverage_attempts", 0),
         "loopback_validation": getattr(run, "validation_attempts", 0),
@@ -409,3 +415,11 @@ def emit(run, repo_root: Path, cfg=None, log=print) -> Path | None:
     except Exception as e:
         log(f"  [metrics] record not emitted ({type(e).__name__}: {e})")
         return None
+
+
+def _stall_count(run) -> int:
+    try:
+        import stall_guard as _SG
+        return _SG.total(run)
+    except Exception:
+        return 0

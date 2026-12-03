@@ -15,7 +15,7 @@ production code:
 
   - compiles                 -> on to code_review, as before
   - compile error            -> back to 'coding' with the compiler's errors as
-                                feedback (bounded by max_validation_retries per
+                                feedback (bounded by max_compile_fix_retries per
                                 run, then halt for a person)
   - environment failure      -> the same environment halt the build gate uses
   - failure that names no
@@ -133,7 +133,7 @@ def after_phase(sm, run, phase) -> bool:
         return True
 
     run.compile_attempts = int(getattr(run, "compile_attempts", 0) or 0) + 1
-    cap = cfg.max_validation_retries
+    cap = cfg.max_compile_fix_retries
     sm.log("  --- compile failure tail ---\n" + vr.output_tail)
     if run.compile_attempts <= cap:
         sm.log(f"  ! COMPILE_FAILED — the code '{phase.id}' wrote does not compile; "
@@ -148,6 +148,9 @@ def after_phase(sm, run, phase) -> bool:
         run.fix_loop = "build"
         run.halt_detail = "compile: errors after coding"
         run.iterations[phase.id] = 0
+        # Not counted against max_phase_runs (backlog #15); this budget is
+        # max_compile_fix_retries.
+        run.iterations[f"__uncounted__:{phase.id}"] = 1
         run.approvals[phase.id] = "rejected"
         run.current_phase = phase.id
         run.status = "running"

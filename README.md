@@ -128,7 +128,7 @@ coverage gate → `code_review` (of the tests) → `raise_pr`.
   the tests and measures the batch (taken together) against
   `unit_test.min_coverage` (default 90). Below target, or red tests, loop back to
   `unit_testing` with per-class figures, bounded by `max_coverage_retries`,
-  `max_validation_retries` and `unit_test.max_phase_runs` (default 5); then halt
+  `max_build_test_fix_retries` and `unit_test.max_phase_runs` (default 5); then halt
   for a person.
 - **Production code is frozen** — `unit_testing` may write test files only, and
   every loopback (red build, coverage, review) goes to `unit_testing`. Behaviour
@@ -274,10 +274,19 @@ Each gate sits between phases and is enforced by the engine, not the model.
   build gate and the coverage gate on or off together.
 - **Compile check** — with `runs_build: true`, the harness compiles the
   production code right after `coding`, before `code_review`. A compile error
-  goes straight back to `coding` (bounded by `max_validation_retries`). The
+  goes straight back to `coding` (bounded by `max_compile_fix_retries`, and not counted against
+  `max_phase_runs`). The
   command is `compile_command`, or is derived from a plain Maven `test_command`;
   for any other build set `compile_command`, or the check is skipped. See
   `harness/compile_check.py`.
+- **Stall guard** — a model request that stays open with no session event of
+  any kind for `stall_timeout` seconds (default 180, 0 = off) is treated as hung:
+  the session is aborted, the files the attempt changed are put back, and the
+  phase runs once more in a fresh session within the same phase timeout. It is
+  not counted against `max_phase_runs`. If the retry also stalls, or less than a
+  third of the phase timeout is left, the phase halts as SDK_ERROR ("model
+  stalled"). Sessions are created with streaming on while the guard is active.
+  See `harness/stall_guard.py`.
 - **Review gate** — the independent reviewer's verdict must be present and parse.
   A stale verdict file from a previous attempt is deleted before the reviewer
   runs, so "the file exists" means "the reviewer wrote it this attempt." Blocking
@@ -394,7 +403,9 @@ Flat package under `harness/`.
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase asks for it, read-only, for that phase only |
-| `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths |
+| `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
+| `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |
+| `tests_written.py` | #7: `unit_testing` must write a test or give a reason in `.harness/no-tests.md` |
 | `classpath_check.py` | Checks a flagged external class against the module's real compile classpath before the run halts. A class inherited from a parent POM or pulled in transitively is cleared and the run continues; only a class genuinely absent halts. Needs `runs_build: true`; when the classpath cannot be resolved nothing is cleared |
 | `contracts.py` | The pinned exit-code contract the orchestrator speaks |
 | `executor.py` | The PhaseExecutor: builds the prompt, runs the agent, enforces the write boundary, iteration cap, artifact and scope checks |

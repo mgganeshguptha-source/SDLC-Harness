@@ -69,6 +69,48 @@ def _plan_cell_path(cell: str) -> str:
     return _norm(c)
 
 
+# A planned path may stand for a file in every folder of one kind:
+# properties/<env>/services.properties or properties/*/services.properties
+# (backlog #26). Each <...> or * matches exactly one path segment.
+_PLACEHOLDER_SEG = re.compile(r"<[^<>/]+>")
+
+
+def wildcard(p: str) -> str:
+    """The planned path with each <placeholder> turned into *."""
+    return _PLACEHOLDER_SEG.sub("*", p or "")
+
+
+def is_wild(p: str) -> bool:
+    return "*" in (p or "") or bool(_PLACEHOLDER_SEG.search(p or ""))
+
+
+def _seg_match(path: str, pattern: str) -> bool:
+    from fnmatch import fnmatchcase
+    ps, qs = _norm(path).split("/"), _norm(pattern).split("/")
+    return len(ps) == len(qs) and all(fnmatchcase(a, b) for a, b in zip(ps, qs))
+
+
+def path_approved(path: str, approved) -> bool:
+    """True when the plan approves this repo-relative path: listed as written,
+    or matched by a wildcard row (<env> or * standing for one folder)."""
+    n = _norm(path)
+    if n in approved:
+        return True
+    return any(is_wild(a) and _seg_match(n, wildcard(a)) for a in approved)
+
+
+def wildcard_matches(repo_root, planned: str) -> list:
+    """Existing files a wildcard planned path stands for (repo-relative)."""
+    root = Path(repo_root)
+    pat = _norm(wildcard(planned))
+    if not pat or pat.startswith("..") or "/../" in pat:
+        return []
+    try:
+        return sorted(_norm(str(p.relative_to(root))) for p in root.glob(pat) if p.is_file())
+    except (ValueError, OSError, NotImplementedError):
+        return []
+
+
 def _norm(p: str) -> str:
     p = p.replace("\\", "/").strip()
     while p.startswith("./"):
@@ -124,6 +166,8 @@ def missing_planned_files(plan_text: str, repo_root: Path, writable) -> list[str
                 rows.setdefault(p, line)
     missing = []
     for p in sorted(_approved_paths_from_plan(plan_text)):
+        if is_wild(p):
+            continue                      # every-folder path: judged by the placeholder check
         if (root / p).exists():
             continue
         if _DELETE_ROW.search(rows.get(p, "")):
@@ -151,7 +195,7 @@ def append_execution_record(plan_file: Path, repo_root: Path,
     actual_set = set(actual)
 
     # scope additions = touched but not in the approved plan
-    additions = sorted(a for a in actual_set if a not in approved)
+    additions = sorted(a for a in actual_set if not path_approved(a, approved))
 
     ts = datetime.now().isoformat(timespec="seconds")
     lines = [

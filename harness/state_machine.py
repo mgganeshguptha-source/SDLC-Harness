@@ -242,8 +242,9 @@ def _scope_detail(repo_root, run) -> str:
     except Exception:
         approved = []
     written = sorted(getattr(run, "changed_main_files", None) or [])
-    unplanned = [w for w in written if not any(w.endswith(a) or a.endswith(w)
-                                               for a in approved)]
+    from execution_record import path_approved as _pa
+    unplanned = [w for w in written if not (_pa(w, approved) or any(
+        w.endswith(a) or a.endswith(w) for a in approved))]
     out = ""
     if unplanned:
         out += "  Files NOT in the plan:\n"
@@ -379,7 +380,17 @@ class StateMachine:
             _cfg_cap = _UTo(_HCcap.load(self.harness_dir), run).max_phase_runs
         except Exception:
             _cfg_cap = None
-        if _cfg_cap and _cfg_cap > 0:
+        # A re-entry the compile check asked for (compile_check.py) is not a
+        # gate failing to converge: it has its own budget, max_compile_fix_retries,
+        # and is not counted here (backlog #15 — OP018-6434 spent the coding
+        # budget on two compile fixes and halted before the reviewer's feedback
+        # reached coding).
+        _uncounted = int(run.iterations.pop(f"__uncounted__:{phase.id}", 0) or 0)
+        if _uncounted and _cfg_cap and _cfg_cap > 0:
+            self.log(f"  [harness] compile-fix run of '{phase.id}' — not counted against "
+                     f"max_phase_runs ({int(run.iterations.get(f'__runs__:{phase.id}', 0))}"
+                     f"/{_cfg_cap} used)")
+        if _cfg_cap and _cfg_cap > 0 and not _uncounted:
             _key = f"__runs__:{phase.id}"
             _ran = int(run.iterations.get(_key, 0)) + 1
             run.iterations[_key] = _ran
@@ -907,7 +918,8 @@ class StateMachine:
                     return run
                 # A planned path that still holds a <placeholder> cannot be coded,
                 # even when the table above raised nothing (OP018-6434).
-                _ph = check_placeholders(_pf, log=self.log)
+                _ph = check_placeholders(_pf, log=self.log, repo_root=self.repo_root,
+                                         target_module=_cfgp.target_module)
                 if _ph:
                     _m = placeholder_message(_ph, _pf)
                     self.log(_m)
@@ -1860,7 +1872,7 @@ class StateMachine:
                         self.log(f"  ! build failure routed to '{loopback}', which is "
                                  f"skipped by config — halting for a human.")
                         loopback = None
-                    if loopback and run.validation_attempts <= cfg.max_validation_retries:
+                    if loopback and run.validation_attempts <= cfg.max_build_test_fix_retries:
                         # CONDITIONAL TRANSITION (known edge, not dynamic):
                         # red build -> back to the phase that owns the broken file,
                         # carrying the failure as feedback, and let it fix + re-validate.
@@ -1873,7 +1885,7 @@ class StateMachine:
                         self.log("  --- build/test failure tail ---\n" + vr.output_tail)
                         self.log(f"  ! VALIDATION_FAILED ({'test-side' if test_side else 'main-side'}) "
                                  f"— looping back to '{loopback}' "
-                                 f"(attempt {run.validation_attempts}/{cfg.max_validation_retries})")
+                                 f"(attempt {run.validation_attempts}/{cfg.max_build_test_fix_retries})")
                         run.halt_detail = "test_build: build or tests failing"
                         run.last_feedback = fix_instruction + vr.output_tail
                         # reset iteration budget for the loopback phase so it can act
@@ -1887,7 +1899,7 @@ class StateMachine:
 
                     # retries exhausted (or loopback disabled) -> halt for a human
                     self.log(f"  ! VALIDATION_FAILED — retries exhausted "
-                             f"({run.validation_attempts-1}/{cfg.max_validation_retries}); halting")
+                             f"({run.validation_attempts-1}/{cfg.max_build_test_fix_retries}); halting")
                     self.log("  --- test output tail ---\n" + vr.output_tail)
                     run.status = "halted"
                     run.halt_gate = HG.TEST_BUILD
