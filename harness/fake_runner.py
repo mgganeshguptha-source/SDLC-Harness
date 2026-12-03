@@ -60,6 +60,9 @@ class FakeAgentRunner:
                          "(fake) Owner.getFullName() drops the last name — "
                          "src/main/java/.../Owner.java:42\n\n"
                          "## Open questions and assumptions\nNone.\n\n"
+                         "### Files the recommended option changes\n\n"
+                         "| Repository | File | Change | Why |\n|---|---|---|---|\n"
+                         "| this repo | `src/main/java/Owner.java` | edit | (fake) |\n\n"
                          "## Suggested code fix\n(fake) join first and last name.\n\n"
                          "## Acceptance criteria\n- AC-1: (fake) fullName holds both "
                          "names.\n", encoding="utf-8")

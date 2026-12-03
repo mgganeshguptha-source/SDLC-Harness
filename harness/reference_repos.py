@@ -1,5 +1,6 @@
 """
-reference_repos.py — other repos the context phase may read.
+reference_repos.py — other repos the context phase (build) or the bug_analysis
+phase (analysis) may read.
 
 THE PROBLEM
 A run works on one repo. A story often depends on something that lives
@@ -33,6 +34,20 @@ THE FLOW
 
 One round only: a repo first asked for on the second pass is not cloned.
 
+ANALYSIS MODE
+The bug_analysis phase uses the same flow: it writes the REFERENCE REPO NEEDED
+lines in its analysis document, the harness clones them, and the phase runs
+once more to follow the bug into those repos and record where the fix belongs.
+
+THE LIMIT (config: reference_repos_max, reference_repos_max_analysis)
+Default 3 for a build run, 5 for an analysis run. Not a token limit: the prompt
+carries only each repo's name and path, and the model reads only the files it
+opens. The limit bounds clone time (one shallow clone after another, each up to
+CLONE_TIMEOUT_SECONDS) and the phase's own time (phase_timeout), and keeps a
+vague story from pulling in half the estate. A bug followed across a call chain
+needs more repos than a story that only needs one contract, hence the higher
+analysis default.
+
 WHAT THIS IS NOT
 Reference repos are not scanned for PII or secrets. The story and attachments
 are; these are not. Get the repo owner's approval before listing a repo.
@@ -50,7 +65,7 @@ from typing import List, Optional
 
 REPO_LIST_FILE = ".harness/repo_list.yaml"
 CLONES_DIR = ".harness/reference-repos"
-MAX_PER_RUN = 3
+MAX_PER_RUN = 3            # default; config.reference_repo_limit(mode) decides
 CLONE_TIMEOUT_SECONDS = 600
 PR_MARKER = "<!-- sdlc-harness-reference-repos -->"
 
@@ -254,8 +269,11 @@ def add_to_pr_body(repo_root, records: List[dict]) -> bool:
     return True
 
 
-def prompt_block(repo_root, records: List[dict]) -> str:
-    """What the context phase is told. Empty when there is nothing to say."""
+def prompt_block(repo_root, records: List[dict], limit: int = MAX_PER_RUN,
+                 analysis: bool = False) -> str:
+    """What the context (or bug_analysis) phase is told. Empty when there is
+    nothing to say."""
+    where = "the analysis document" if analysis else "the context file"
     if records:
         out = ["", "REFERENCE REPOS (read-only copies of other repos, checked out for "
                "this story):"]
@@ -263,14 +281,23 @@ def prompt_block(repo_root, records: List[dict]) -> str:
             out.append(f"  - {r['repo']}, branch {r['branch']}, at "
                        f"{clone_path(repo_root, r['repo'])}"
                        + (f" (needed because: {r['reason']})" if r.get("reason") else ""))
-        out += ["Search these folders by their full path: a repo-wide search skips "
-                "them, because git ignores them. They are read-only. Find only what the "
-                "gap needs: search first, then open the files that matter. They are "
-                "gone after this phase, so write what later "
-                "phases need into the context file, under '## Reference repo findings', "
-                "giving the repo, branch and file for each finding. Do not copy secrets, "
-                "credentials or member data. Do not write a REFERENCE REPO NEEDED line "
-                "for a repo listed here.", ""]
+        if analysis:
+            out += ["Search these folders by their full path: a repo-wide search skips "
+                    "them, because git ignores them. They are read-only. Follow the bug "
+                    "into them only as far as the evidence leads. Cite code in them as "
+                    "<repo>:<path>:<line> in the execution path, root cause and impact "
+                    "sections, and decide which repo the fix belongs in. They are gone "
+                    "after this phase. Do not copy secrets, credentials or member data. "
+                    "Do not write a REFERENCE REPO NEEDED line for a repo listed here.", ""]
+        else:
+            out += ["Search these folders by their full path: a repo-wide search skips "
+                    "them, because git ignores them. They are read-only. Find only what the "
+                    "gap needs: search first, then open the files that matter. They are "
+                    "gone after this phase, so write what later "
+                    "phases need into the context file, under '## Reference repo findings', "
+                    "giving the repo, branch and file for each finding. Do not copy secrets, "
+                    "credentials or member data. Do not write a REFERENCE REPO NEEDED line "
+                    "for a repo listed here.", ""]
         return "\n".join(out)
     try:
         entries = load(repo_root) or []
@@ -278,13 +305,24 @@ def prompt_block(repo_root, records: List[dict]) -> str:
         return ""
     if not entries:
         return ""
+    if limit <= 0:
+        return ""
     out = ["", "OTHER REPOS YOU CAN ASK FOR:"]
     out += [f"  - {e.name}" + (f": {e.purpose}" if e.purpose else "") for e in entries]
-    out += [f"If this story depends on something that lives in one of these and this "
-            f"repo does not show it (a contract, a class, a library, an endpoint), add "
-            f"one line per repo to the context file, at most {MAX_PER_RUN}:",
-            "  REFERENCE REPO NEEDED: <repo> — <what you need from it>",
-            "Still write the context file and keep your open questions. The harness "
-            "will check the repo out and run this phase once more. Ask only for what "
-            "this story needs.", ""]
+    if analysis:
+        out += [f"If the bug's path leaves this repo (a call to another service, a shared "
+                f"library, a contract) and the cause may lie in one of these, add one "
+                f"line per repo to the analysis document, at most {limit}:",
+                "  REFERENCE REPO NEEDED: <repo> — <what you need to check there>",
+                "Still write the whole document with what this repo shows. The harness "
+                "will check the repos out and run this phase once more, once only, so "
+                "ask for every repo the path may need in this pass.", ""]
+    else:
+        out += [f"If this story depends on something that lives in one of these and this "
+                f"repo does not show it (a contract, a class, a library, an endpoint), add "
+                f"one line per repo to {where}, at most {limit}:",
+                "  REFERENCE REPO NEEDED: <repo> — <what you need from it>",
+                "Still write the context file and keep your open questions. The harness "
+                "will check the repo out and run this phase once more. Ask only for what "
+                "this story needs.", ""]
     return "\n".join(out)

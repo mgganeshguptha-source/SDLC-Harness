@@ -49,14 +49,24 @@ Attachments: <the files in stories/<feature_id>/ and what each shows>
 
 ## Release PRs
 
-List the pull requests (in this repository) that make up the release under
-test: `#412`, `412` or a PR URL. The harness reads the files they changed and
-flags, in the analysis, every application file the proposed fix would change
-outside them. Pull requests in other repositories are listed but not checked.
+List the pull requests that make up the release under test, in this repo
+(`#412`, `412`) and in any other repo (`owner/repo#77` or a PR URL). The harness
+reads the files they changed and flags, in the analysis, every application file
+the proposed fix would change outside them, repo by repo. A fix file in a repo
+with no listed PRs counts as outside the release.
 `None` (or no line) skips the check; the analysis says so.
 
 The token in `COPILOT_GITHUB_TOKEN` must be able to read those pull requests. If
 one cannot be read, the run halts before the model is called.
+
+## Other repos
+
+If the cause may be in another service, list that repo in
+`.harness/repo_list.yaml` (with its branch). The analysis asks for the repos it
+needs, up to 5 per run by default (`reference_repos_max_analysis`), follows the
+bug into them, and says which repo the fix belongs in. Each repo is fixed by its
+own build run, in that repo; copy the merged analysis to that repo's
+`stories/<feature_id>/<feature_id>-analysis.md` first.
 
 ## What comes back
 

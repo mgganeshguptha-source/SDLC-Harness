@@ -1,5 +1,6 @@
 """
-release_scope.py — analysis mode: flag fix changes outside the release's pull requests.
+release_scope.py — analysis mode: flag fix changes outside the release's pull
+requests, in every repo the fix touches, and record where the fix belongs.
 
 WHY
 A bug found while a release is being tested should, as a rule, be fixed inside
@@ -9,38 +10,43 @@ analysis may still be right to propose it (the defect can sit in older code the
 release only started calling), but a person must decide that before the fix is
 built — not discover it in the build run's pull request.
 
+BCBSM services are one repo per layer, so a bug seen in one repo can have its
+cause, and its fix, in another. The analysis run may read other repos
+(reference_repos.py), and the fix's files table names the repo of every file.
+
 INPUT (the bug report, one line)
-    **Release PRs:** #412, #418
-Accepted forms: #412, 412, a pull-request URL, owner/repo#412. "None" (or no
-line at all) means the bug is not tied to a release: the check is not run, and
-the document and the PR say so.
+    **Release PRs:** #412, #418, BCBSM/dx_coverage-service#77
+Accepted forms: #412, 412 (this repo), a pull-request URL, owner/repo#412.
+"None" (or no line at all) means the bug is not tied to a release: the check is
+not run, and the document and the PR say so.
 
 WHAT THE HARNESS DOES — deterministic, no AI
-  resolve()      before the bug_analysis phase: reads the line, fetches the
-                 files each pull request in THIS repository changed (GitHub
-                 REST API), and stores the result on the run. A pull request
-                 that cannot be read HALTS the run: a partial scope would flag
-                 changes that are in fact inside the release.
-  prompt_block() tells the model which files the release changed, so it can
-                 say why a fix must go outside them.
+  resolve()      before the bug_analysis phase: reads the line and fetches the
+                 files every listed pull request changed (GitHub REST API), in
+                 whichever repo it is. A pull request that cannot be read HALTS
+                 the run: a partial scope would flag changes that are in fact
+                 inside the release.
+  prompt_block() tells the model which files the release changed, per repo.
   check()        at the analysis gate: reads the document's "Files the
-                 recommended option changes" table and compares every path with
-                 the release's files. The model's opinion of what is in scope is
-                 not used; the comparison is the harness's.
+                 recommended option changes" table (Repository + File) and
+                 compares every row with the release files of ITS repo. A row in
+                 a repo with no release PRs is outside the release. The model's
+                 opinion of what is in scope is not used.
   block()        the "Release scope check" section the harness writes into the
-                 published document, with a reviewer decision per flagged file.
-
-Pull requests in OTHER repositories are listed as "not checked from this
-repository": their files cannot be part of this repository's fix.
+                 published document: the repos the fix changes (also as a
+                 machine-readable tag), and a reviewer decision per flagged file.
 
 Test files (config test globs) are listed separately and not flagged: the
 regression test a fix adds is part of the fix, not a widening of the release.
 
 THE BUILD RUN (after the lead merged the document)
-  decisions()    reads the reviewer's Approve / Reject per flagged file.
-  The state machine halts the build run before its context phase when a
-  flagged file has no decision, and after coding when the run changed a file
-  that was rejected. The phases are also told (prompt) not to touch them.
+  fix_repos()    the repos the fix changes. A build run in a repo the fix does
+                 not change halts: the developer runs the build in the repo the
+                 document names, with the document as its story.
+  decisions()    the reviewer's Approve / Reject per flagged file. The state
+                 machine halts the build run before context when a flagged file
+                 IN ITS REPO has no decision, and after coding when the run
+                 changed a file in its repo that was rejected.
 """
 from __future__ import annotations
 
@@ -59,6 +65,8 @@ BLOCK_BEGIN = "<!-- harness:release-scope:begin -->"
 BLOCK_END = "<!-- harness:release-scope:end -->"
 _BLOCK_RE = re.compile(re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + r"\n*",
                        re.DOTALL)
+FIX_REPOS_TAG = "<!-- harness:fix-repos: {} -->"
+_FIX_REPOS_RE = re.compile(r"<!-- harness:fix-repos:\s*(.*?)\s*-->")
 
 # status values stored on run.release_scope["status"]
 NOT_GIVEN = "not_given"      # no Release PRs line
@@ -70,10 +78,30 @@ _LINE_RE = re.compile(r"^\s*[-*>]*\s*\**\s*" + re.escape(LINE_LABEL) + r"\s*\**\
 _URL_RE = re.compile(r"https?://[^\s/]+/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.IGNORECASE)
 _SLUG_RE = re.compile(r"\b([\w.-]+)/([\w.-]+)#(\d+)\b")
 _NUM_RE = re.compile(r"(?<![\w/#])#?(\d+)\b")
+_THIS = ("", "this repo", "this", "this repository", "-", "same")
 
 _API_VERSION = "2022-11-28"
 _TIMEOUT = 30
 _MAX_PAGES = 30          # the API returns at most 3000 files per pull request
+
+
+# ---------------------------------------------------------------- repo names
+
+def short(repo: str | None) -> str:
+    """owner/name -> name, lower-case: the key repos are matched on, since a
+    table row may give a repo with or without its owner."""
+    return (repo or "").strip().strip("`").strip().rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def norm_repo(cell: str, this_repo: str | None) -> str:
+    """A Repository cell as a full name where one is known: blank or 'this repo'
+    means the repo the analysis ran in."""
+    c = re.sub(r"[`*]", "", cell or "").strip()
+    if c.lower() in _THIS:
+        return this_repo or "this repo"
+    if this_repo and short(c) == short(this_repo):
+        return this_repo
+    return c
 
 
 # ---------------------------------------------------------------- parsing
@@ -108,11 +136,11 @@ def parse_line(story: str):
     return refs
 
 
-def ref_label(ref: dict, this_repo: str | None) -> str:
-    repo = ref.get("repo")
-    if repo and (not this_repo or repo.lower() != this_repo.lower()):
-        return f"{repo}#{ref['number']}"
-    return f"#{ref['number']}"
+def pr_label(p: dict, this_repo: str | None) -> str:
+    """#412 for this repo, owner/name#77 for another."""
+    if not p.get("repo") or (this_repo and short(p["repo"]) == short(this_repo)):
+        return f"#{p['number']}"
+    return f"{p['repo']}#{p['number']}"
 
 
 # ---------------------------------------------------------------- fetching
@@ -200,8 +228,8 @@ def _to_repo_relative(paths, prefix: str) -> list:
 
 
 def resolve(repo_root: Path, story: str, fetch=None) -> dict:
-    """The release scope of this run. Raises RuntimeError when a pull request
-    in this repository cannot be read."""
+    """The release scope of this run. Raises RuntimeError when a listed pull
+    request cannot be read."""
     fetch = fetch or fetch_pr_files
     refs = parse_line(story)
     if refs is None:
@@ -213,22 +241,24 @@ def resolve(repo_root: Path, story: str, fetch=None) -> dict:
         raise RuntimeError("cannot tell which GitHub repository this is "
                            "(no GITHUB_REPOSITORY and no origin remote)")
     prefix = _git(repo_root, "rev-parse", "--show-prefix")
-    prs, other, files, problems = [], [], set(), []
+    prs, by_repo, problems = [], {}, []
     for ref in refs:
-        if ref["repo"] and ref["repo"].lower() != repo.lower():
-            other.append(ref_label(ref, repo))
-            continue
+        here = not ref["repo"] or short(ref["repo"]) == short(repo)
+        r = repo if here else ref["repo"]
         try:
-            got = _to_repo_relative(fetch(repo, ref["number"]), prefix)
+            got = fetch(r, ref["number"])
         except RuntimeError as e:
             problems.append(str(e))
             continue
-        prs.append({"number": ref["number"], "files": len(got)})
-        files.update(got)
+        if here:
+            got = _to_repo_relative(got, prefix)
+        prs.append({"repo": r, "number": ref["number"], "files": len(got)})
+        by_repo.setdefault(r, set()).update(got)
     if problems:
         raise RuntimeError("; ".join(problems))
-    return {"status": RESOLVED, "repo": repo, "prs": prs, "other_repos": other,
-            "files": sorted(files)}
+    files_by_repo = {k: sorted(v) for k, v in by_repo.items()}
+    return {"status": RESOLVED, "repo": repo, "prs": prs,
+            "files_by_repo": files_by_repo, "files": files_by_repo.get(repo, [])}
 
 
 # ---------------------------------------------------------------- prompt
@@ -238,27 +268,37 @@ def prompt_block(scope: dict | None, max_files: int = 200) -> str:
     scope = scope or {}
     if scope.get("status") != RESOLVED:
         return ""
-    prs = ", ".join(f"#{p['number']}" for p in scope.get("prs", [])) or "(none in this repository)"
-    files = scope.get("files", [])
-    shown = "\n".join(f"    {f}" for f in files[:max_files])
-    more = (f"\n    ... and {len(files) - max_files} more" if len(files) > max_files else "")
+    this = scope.get("repo")
+    prs = ", ".join(pr_label(p, this) for p in scope.get("prs", []))
+    parts = []
+    for r, files in (scope.get("files_by_repo") or {}).items():
+        shown = "\n".join(f"      {f}" for f in files[:max_files])
+        more = (f"\n      ... and {len(files) - max_files} more" if len(files) > max_files else "")
+        label = f"{r} (this repo)" if short(r) == short(this) else r
+        parts.append(f"    {label}:\n{shown or '      (no files)'}{more}")
     return (
         f"RELEASE SCOPE. This bug was found in a release made of these pull "
         f"requests: {prs}. They changed these files (repository-relative):\n"
-        f"{shown or '    (no files in this folder)'}{more}\n"
-        f"Prefer a fix inside these files. Under section 6, after the "
-        f"recommendation, write the subsection '### {FILES_HEADING}' as a table "
-        f"| File | Change | Why this file must change |, one row per file the "
-        f"recommended option creates or edits (tests included), each path in "
-        f"backticks, repository-relative. For a file outside the list above, the "
-        f"'Why' cell must say why the fix cannot be made inside the release's "
-        f"files. If the fix changes no file, write the single line 'None.' under "
-        f"the heading. The harness compares this table with the release's files "
-        f"itself and flags every file outside them for the reviewer.\n"
+        + "\n".join(parts) + "\n"
+        f"Prefer a fix inside these files. A repo not listed here was not changed "
+        f"by the release. For a file outside the release's files, the 'Why' cell "
+        f"of the files table must say why the fix cannot be made inside them. The "
+        f"harness compares the table with the release's files itself and flags "
+        f"every file outside them for the reviewer.\n"
     )
 
 
-# ---------------------------------------------------------------- the check
+FILES_TABLE_RULE = (
+    f"Under section 6, after the recommendation, write the subsection "
+    f"'### {FILES_HEADING}' as a table "
+    f"| Repository | File | Change | Why this file must change |, one row per file "
+    f"the recommended option creates or edits (tests included): the repository as "
+    f"owner/name or 'this repo', the path in backticks, repository-relative. If the "
+    f"fix changes no file, write the single line 'None.' under the heading.\n"
+)
+
+
+# ---------------------------------------------------------------- the table
 
 def _section(text: str, heading: str) -> str | None:
     """Body of the first markdown heading containing `heading` (any level),
@@ -287,30 +327,54 @@ def _clean_path(p: str) -> str:
     return p.lstrip("/")
 
 
-def fix_files(doc_text: str):
+def _cells(line: str) -> list:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def fix_files(doc_text: str, this_repo: str | None = None):
     """The rows of the 'Files the recommended option changes' table:
-    [{"file", "why"}]. None when the subsection is missing; [] when it says
-    None."""
+    [{"repo", "file", "change", "why"}]. None when the subsection is missing or
+    holds no usable row; [] when it says None.
+    Columns are found by header name (Repository / File / Change / Why); a
+    table without a Repository column is all in this repo."""
     body = _section(doc_text, FILES_HEADING)
     if body is None:
         return None
-    rows = []
+    rows, cols = [], None
     for ln in body.splitlines():
         s = ln.strip()
         if not s.startswith("|"):
             continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if not cells or set(cells[0]) <= set("-: "):
+        cells = _cells(s)
+        if not cells or all(set(c) <= set("-: ") for c in cells):
             continue
-        m = re.search(r"`([^`]+)`", cells[0])
+        if cols is None and not any("`" in c for c in cells):
+            names = [c.lower() for c in cells]
+
+            def col(prefix):
+                return next((i for i, n in enumerate(names) if n.startswith(prefix)), None)
+            cols = {"repo": col("repo"), "file": col("file"),
+                    "change": col("change"), "why": col("why")}
+            continue
+        c = cols or {"repo": None, "file": 0, "change": 1, "why": 2}
+        fi = c["file"] if c["file"] is not None else 0
+        if fi >= len(cells):
+            continue
+        m = re.search(r"`([^`]+)`", cells[fi])
         if not m:
-            continue                                  # header row or prose
+            continue
         path = _clean_path(m.group(1))
         if not path or "<" in path:
             continue                                  # template placeholder
-        why = cells[2] if len(cells) > 2 else ""
-        rows.append({"file": path, "change": cells[1] if len(cells) > 1 else "",
-                     "why": why})
+
+        def get(k):
+            i = c.get(k)
+            return cells[i] if i is not None and i < len(cells) else ""
+        repo_cell = get("repo")
+        if "<" in repo_cell:
+            repo_cell = ""
+        rows.append({"repo": norm_repo(repo_cell, this_repo), "file": path,
+                     "change": get("change"), "why": get("why")})
     if rows:
         return rows
     plain = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL).strip().lower()
@@ -319,36 +383,60 @@ def fix_files(doc_text: str):
     return None
 
 
-def check(doc_text: str, scope: dict, repo_root: Path, is_test=None) -> dict:
-    """Compare the fix's files with the release's files. Returns
-    {"ok": bool, "problem": str|None, "flagged": [...], "inside": [...], "tests": [...]}.
-    ok False only when the scope was given and the document has no file list."""
+# ---------------------------------------------------------------- the check
+
+def check(doc_text: str, scope: dict, repo_root: Path, is_test=None,
+          this_repo: str | None = None, clone_root=None) -> dict:
+    """Compare the fix's files with the release's files, repo by repo.
+    Returns {"ok", "problem", "rows", "flagged", "inside", "tests", "repos"}.
+    ok False when the document has no usable file list. `repos` lists the
+    repos the fix changes, in table order. Nothing is flagged when no release
+    PRs were given. `clone_root(repo)` gives a read-only clone of another repo,
+    when one is checked out, to tell new files from existing ones."""
     is_test = is_test or (lambda rel: False)
-    result = {"ok": True, "problem": None, "flagged": [], "inside": [], "tests": []}
-    if (scope or {}).get("status") != RESOLVED:
-        return result
-    rows = fix_files(doc_text)
+    scope = scope or {}
+    this_repo = this_repo or scope.get("repo")
+    res = {"ok": True, "problem": None, "rows": [], "flagged": [], "inside": [],
+           "tests": [], "repos": []}
+    rows = fix_files(doc_text, this_repo)
     if rows is None:
-        result["ok"] = False
-        result["problem"] = (f"the document has no '{FILES_HEADING}' list under "
-                             f"section 6, so its fix cannot be checked against the "
-                             f"release's pull requests")
-        return result
-    release = set(scope.get("files", []))
+        res["ok"] = False
+        res["problem"] = (f"the document has no '{FILES_HEADING}' table under section 6 "
+                          f"(or no row in it names a file in backticks)")
+        return res
+    resolved = scope.get("status") == RESOLVED
+    by_repo = {short(r): set(f) for r, f in (scope.get("files_by_repo") or {}).items()}
+    # One name per repo: a row may write "mobile-app" where another row, or the
+    # Release PRs line, wrote "other-org/mobile-app".
+    canon = {}
+    for full in [this_repo, *(scope.get("files_by_repo") or {}), *(r["repo"] for r in rows)]:
+        if full and "/" in full:
+            canon.setdefault(short(full), full)
+    for r in rows:
+        r["repo"] = canon.get(short(r["repo"]), r["repo"])
     seen = set()
     for r in rows:
-        f = r["file"]
-        if f in seen:
+        key = (short(r["repo"]), r["file"])
+        if key in seen:
             continue
-        seen.add(f)
-        entry = dict(r, exists=(Path(repo_root) / f).is_file())
-        if f in release:
-            result["inside"].append(entry)
-        elif is_test(f):
-            result["tests"].append(entry)
+        seen.add(key)
+        if short(r["repo"]) not in [short(x) for x in res["repos"]]:
+            res["repos"].append(r["repo"])
+        here = bool(this_repo) and short(r["repo"]) == short(this_repo)
+        base = Path(repo_root) if here else (clone_root(r["repo"]) if clone_root else None)
+        exists = (Path(base, r["file"]).is_file()
+                  if base is not None and Path(base).is_dir() else None)
+        entry = dict(r, exists=exists, release_prs=short(r["repo"]) in by_repo)
+        res["rows"].append(entry)
+        if not resolved:
+            continue
+        if r["file"] in by_repo.get(short(r["repo"]), set()):
+            res["inside"].append(entry)
+        elif is_test(r["file"]):
+            res["tests"].append(entry)
         else:
-            result["flagged"].append(entry)
-    return result
+            res["flagged"].append(entry)
+    return res
 
 
 # ---------------------------------------------------------------- output
@@ -357,49 +445,63 @@ def _cell(s: str) -> str:
     return (s or "").replace("|", "\\|").replace("\n", " ").strip() or "(not given)"
 
 
+def _kind(e: dict) -> str:
+    return {True: "existing", False: "new", None: "not checked"}[e.get("exists")]
+
+
+def _fq(e: dict) -> str:
+    return f"`{e['file']}` ({e['repo']})"
+
+
 def block(scope: dict | None, res: dict | None) -> str:
     """The harness-written section for the published document."""
     scope = scope or {}
+    res = res or {}
     st = scope.get("status")
-    head = f"{BLOCK_BEGIN}\n## Release scope check (recorded by the harness, not by the model)\n\n"
+    repos = res.get("repos") or []
+    out = [f"{BLOCK_BEGIN}\n## Release scope check (recorded by the harness, not by the model)\n\n",
+           FIX_REPOS_TAG.format(", ".join(repos)) + "\n\n"]
+    if repos:
+        out.append("The fix changes files in: " + ", ".join(f"`{r}`" for r in repos)
+                   + (". Each repo is built by its own build run, in the order the "
+                      "document gives.\n\n" if len(repos) > 1 else ".\n\n"))
     if st != RESOLVED:
         why = ("The bug report has no **Release PRs:** line"
                if st != NONE else "The bug report says **Release PRs:** None")
-        return (head + f"{why}, so the fix was not checked against a release. "
-                "Every file the fix changes is treated as new scope.\n" + f"{BLOCK_END}\n\n")
-    prs = ", ".join(f"#{p['number']} ({p['files']} files)" for p in scope.get("prs", [])) or "none in this repository"
-    out = [head, f"Release pull requests: {prs}.\n"]
-    if scope.get("other_repos"):
-        out.append(f"Pull requests in other repositories (not checked from this "
-                   f"repository): {', '.join(scope['other_repos'])}.\n")
-    flagged = (res or {}).get("flagged", [])
+        out.append(f"{why}, so the fix was not checked against a release. Every file "
+                   "the fix changes is treated as new scope.\n")
+        out.append(f"{BLOCK_END}\n\n")
+        return "".join(out)
+    this = scope.get("repo")
+    prs = ", ".join(f"{pr_label(p, this)} ({p['files']} files)" for p in scope.get("prs", []))
+    out.append(f"Release pull requests: {prs}.\n")
+    flagged = res.get("flagged", [])
     if flagged:
         out.append(f"\n**{len(flagged)} file(s) the fix would change are outside "
                    f"these pull requests.** Decide each one before the fix is built: "
-                   f"replace `Approve / Reject` with your decision. The build run "
-                   f"must not change a rejected file.\n\n")
-        out.append("| # | File | New or existing | Why the analysis says it must change | Reviewer decision |\n")
-        out.append("|---|---|---|---|---|\n")
+                   f"replace `Approve / Reject` with your decision. A build run must "
+                   f"not change a rejected file.\n\n")
+        out.append("| # | Repository | File | New or existing | Why the analysis says it must change | Reviewer decision |\n")
+        out.append("|---|---|---|---|---|---|\n")
         for i, f in enumerate(flagged, 1):
-            out.append(f"| {i} | `{f['file']}` | {'existing' if f['exists'] else 'new'} "
+            note = "" if f.get("release_prs") else " (no release PRs in this repo)"
+            out.append(f"| {i} | {f['repo']}{note} | `{f['file']}` | {_kind(f)} "
                        f"| {_cell(f['why'])} | Approve / Reject |\n")
     else:
         out.append("\nEvery application file the fix would change is inside these pull "
                    "requests. Nothing to decide here.\n")
-    inside = (res or {}).get("inside", [])
-    tests = (res or {}).get("tests", [])
-    if inside:
-        out.append("\nInside the release: " + ", ".join(f"`{f['file']}`" for f in inside) + ".\n")
-    if tests:
+    if res.get("inside"):
+        out.append("\nInside the release: " + ", ".join(_fq(f) for f in res["inside"]) + ".\n")
+    if res.get("tests"):
         out.append("\nTest files (part of the fix, not checked against the release): "
-                   + ", ".join(f"`{f['file']}`" for f in tests) + ".\n")
+                   + ", ".join(_fq(f) for f in res["tests"]) + ".\n")
     out.append(f"{BLOCK_END}\n\n")
     return "".join(out)
 
 
 def insert_block(text: str, blk: str, after_marker: str) -> str:
-    """Put `blk` directly after `after_marker`'s line (the analysed-source
-    stamp), replacing an earlier release-scope block."""
+    """Put `blk` directly after `after_marker`'s line, replacing an earlier
+    release-scope block."""
     body = _BLOCK_RE.sub("", text)
     i = body.find(after_marker)
     if i < 0:
@@ -410,47 +512,74 @@ def insert_block(text: str, blk: str, after_marker: str) -> str:
 
 
 def pr_body_lines(scope: dict | None, res: dict | None) -> str:
-    """Release-scope lines for the document-only PR body."""
+    """Fix-location and release-scope lines for the document-only PR body."""
     scope = scope or {}
+    res = res or {}
+    lines = ""
+    repos = res.get("repos") or []
+    if repos:
+        lines += ("- [ ] Fix location: the fix changes " + ", ".join(f"`{r}`" for r in repos)
+                  + ". Is that where it belongs?\n")
     if scope.get("status") != RESOLVED:
-        return ("- [ ] Release scope: the bug report named no release pull requests, "
-                "so the fix was not checked against a release. Confirm that is right.\n")
-    flagged = (res or {}).get("flagged", [])
+        return lines + ("- [ ] Release scope: the bug report named no release pull "
+                        "requests, so the fix was not checked against a release. "
+                        "Confirm that is right.\n")
+    flagged = res.get("flagged", [])
     if flagged:
-        return (f"- [ ] **Release scope: {len(flagged)} file(s) outside the release "
-                f"pull requests.** Set Approve or Reject for each in the document's "
-                f"*Release scope check* table.\n")
-    return "- [ ] Release scope: every application file the fix changes is inside the release pull requests.\n"
+        return lines + (f"- [ ] **Release scope: {len(flagged)} file(s) outside the "
+                        f"release pull requests.** Set Approve or Reject for each in the "
+                        f"document's *Release scope check* table.\n")
+    return lines + ("- [ ] Release scope: every application file the fix changes is "
+                    "inside the release pull requests.\n")
 
 
-def decisions(doc_text: str) -> dict:
+# ---------------------------------------------------------------- build run
+
+def fix_repos(doc_text: str) -> list:
+    """The repos the published analysis says the fix changes (the harness-
+    written tag). [] when the document has none."""
+    m = _FIX_REPOS_RE.search(doc_text or "")
+    if not m:
+        return []
+    return [r.strip() for r in m.group(1).split(",") if r.strip()]
+
+
+def decisions(doc_text: str) -> list:
     """The reviewer's decision per flagged file in the published document's
-    release-scope table: {file: "approve" | "reject" | "undecided"}. {} when the
-    document has no table (no files flagged, or no release scope)."""
+    release-scope table: [{"repo", "file", "decision"}], decision one of
+    approve | reject | undecided."""
     i, j = doc_text.find(BLOCK_BEGIN), doc_text.find(BLOCK_END)
     if i < 0 or j < i:
-        return {}
-    out = {}
+        return []
+    out = []
     for ln in doc_text[i:j].splitlines():
         s = ln.strip()
         if not s.startswith("|"):
             continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if len(cells) < 5:
+        cells = _cells(s)
+        if len(cells) < 6:
             continue
-        m = re.search(r"`([^`]+)`", cells[1])
+        m = re.search(r"`([^`]+)`", cells[2])
         if not m:
             continue
+        repo = re.sub(r"\s*\(no release PRs in this repo\)\s*$", "", cells[1]).strip()
         d = cells[-1].lower()
         has_a, has_r = "approve" in d, "reject" in d
-        out[_clean_path(m.group(1))] = ("approve" if has_a and not has_r else
-                                        "reject" if has_r and not has_a else "undecided")
+        out.append({"repo": repo, "file": _clean_path(m.group(1)),
+                    "decision": ("approve" if has_a and not has_r else
+                                 "reject" if has_r and not has_a else "undecided")})
     return out
 
 
+def decisions_for(doc_text: str, repo: str | None) -> dict:
+    """{file: decision} for the rows of `repo` (every row when repo is unknown)."""
+    return {d["file"]: d["decision"] for d in decisions(doc_text)
+            if not repo or short(d["repo"]) == short(repo)}
+
+
 def approved_doc_decisions(repo_root: Path, cfg, feature_id: str):
-    """(document path, decisions) for the build run, or (None, {}) when there
-    is no approved analysis in the story folder."""
+    """(document path, {file: decision} for THIS repo) for the build run, or
+    (None, {}) when there is no approved analysis in the story folder."""
     try:
         import analysis as _AN
         rel = _AN.doc_rel(cfg, feature_id)
@@ -459,13 +588,16 @@ def approved_doc_decisions(repo_root: Path, cfg, feature_id: str):
     p = Path(repo_root) / rel
     if not p.is_file():
         return None, {}
-    return rel, decisions(p.read_text(encoding="utf-8", errors="replace"))
+    return rel, decisions_for(p.read_text(encoding="utf-8", errors="replace"),
+                              this_repository(Path(repo_root)))
 
 
 def metrics_fields(run) -> dict:
     s = getattr(run, "release_scope", None) or {}
     return {
         "release_scope_status": s.get("status"),
-        "release_scope_prs": [p["number"] for p in s.get("prs", [])] if s.get("prs") else None,
+        "release_scope_prs": ([pr_label(p, s.get("repo")) for p in s.get("prs", [])]
+                              if s.get("prs") else None),
         "release_scope_flagged": s.get("flagged"),
+        "fix_repos": s.get("fix_repos"),
     }

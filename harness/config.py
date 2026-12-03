@@ -245,6 +245,14 @@ class HarnessConfig:
     stall_timeout: int = 180
     # Per-phase override of phase_timeout, keyed by phase id, e.g. {context: 600}.
     phase_timeouts: dict = field(default_factory=dict)
+    # Most other repos (from .harness/repo_list.yaml) one run may clone and read.
+    # A build run reads them in `context` to plan a change in THIS repo; an
+    # analysis run reads them in `bug_analysis` to follow a bug across services
+    # and decide which repo the fix belongs in, so it gets a higher default.
+    # Each clone is a shallow, one-branch checkout; the model reads only the
+    # files it opens, so the limit bounds clone time and phase time, not tokens.
+    reference_repos_max: int = 3
+    reference_repos_max_analysis: int = 5
     # Default model for live runs.
     model: str = "gpt-5-mini"
     # Per-phase model override. A phase uses phase_models[phase_id] if present,
@@ -719,6 +727,10 @@ class HarnessConfig:
             stall_timeout=max(0, int(data.get("stall_timeout", cls.stall_timeout) or 0)),
             phase_timeouts={str(k): int(v) for k, v in (data.get("phase_timeouts") or {}).items()
                             if v is not None},
+            reference_repos_max=max(0, int(data.get("reference_repos_max",
+                                                    cls.reference_repos_max) or 0)),
+            reference_repos_max_analysis=max(0, int(data.get(
+                "reference_repos_max_analysis", cls.reference_repos_max_analysis) or 0)),
             model=data.get("model", cls.model),
             phase_models=data.get("phase_models") or {},
             model_rates=data.get("model_rates") or cls().model_rates,
@@ -1136,6 +1148,13 @@ class HarnessConfig:
             if not tags or allowed.intersection(tags):
                 out.append(name)
         return out
+
+    def reference_repo_limit(self, mode: str | None) -> int:
+        """Most reference repos one run may clone: analysis runs follow a bug
+        across services, build runs only read what this repo's change needs."""
+        if (mode or "build").strip().lower() == "analysis":
+            return int(self.reference_repos_max_analysis)
+        return int(self.reference_repos_max)
 
     def timeout_for_phase(self, phase_id: str) -> int:
         """Seconds the harness waits for a phase's model session:
