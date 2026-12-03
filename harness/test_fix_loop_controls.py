@@ -292,6 +292,17 @@ def test_resume_clears_the_fix_loop_state(tmp_path):
     assert run.fix_loop == "" and run.compile_attempts == 0
 
 
+def test_resume_gives_the_ac_gate_a_fresh_budget(tmp_path):
+    # A run that halted at the AC gate has ac_attempts past max_ac_retries.
+    # Carried over, the first NOT_MET after a resume halted at once and coding
+    # never saw the gap.
+    from resume import rewind
+    run = RunState(feature_id="OP-1", story=STORY, current_phase="validation")
+    run.status, run.ac_attempts, run.ac_test_attempts = "needs_input", 3, 1
+    run = rewind(run, "validation", log=quiet)
+    assert run.ac_attempts == 0 and run.ac_test_attempts == 0
+
+
 def test_npx_without_typescript_is_an_environment_halt_not_a_loopback(repo, tmp_path):
     # OP014-40628: `npx tsc` with no local TypeScript ran the wrong npm package.
     _compile_setup(repo, tmp_path, "imposter")

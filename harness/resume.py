@@ -98,6 +98,7 @@ def rewind(run: RunState, start_phase: str, log=print) -> RunState:
     run.validation_attempts = 0
     run.coverage_attempts = 0
     run.scope_attempts = 0
+    run.ac_attempts = 0
     run.ac_test_attempts = 0
 
     # Per-phase iteration budgets for the target phase and everything after it;
