@@ -36,8 +36,13 @@ class FileStorySource:
         return text
 
 
-def resolve_story_file(repo: Path, feature_id: str, configured: str) -> tuple[Path, bool]:
+def resolve_story_file(repo: Path, feature_id: str, configured: str,
+                       mode: str = "build") -> tuple[Path, bool]:
     """Pick the story file for a run.
+
+    In a BUILD run, the approved bug analysis (<feature_id>-analysis.md, written
+    by an analysis run and reviewed in its PR) comes first: it is the story for
+    the fix. Analysis and unit-test runs never read it as their input.
 
     One file per story lets several stories sit side by side instead of each
     run overwriting a shared file. Looks, case-insensitively, for:
@@ -54,7 +59,7 @@ def resolve_story_file(repo: Path, feature_id: str, configured: str) -> tuple[Pa
     """
     configured_path = Path(repo) / configured
     folder = configured_path.parent
-    wanted = story_file_names(feature_id)
+    wanted = story_file_names(feature_id, mode)
     if feature_id and folder.is_dir():
         # The story's own folder first (stories/<id>/), then the shared folder.
         sub = next((d for d in folder.iterdir()
@@ -67,9 +72,16 @@ def resolve_story_file(repo: Path, feature_id: str, configured: str) -> tuple[Pa
     return configured_path, False
 
 
-def story_file_names(feature_id: str) -> list:
-    """File names (lower-case) a story for `feature_id` may have."""
-    return [f"{feature_id}-story.md".lower(), f"{feature_id}.md".lower()]
+ANALYSIS_SUFFIX = "-analysis.md"
+
+
+def story_file_names(feature_id: str, mode: str = "build") -> list:
+    """File names (lower-case) a story for `feature_id` may have, in order of
+    precedence. Build runs look for the approved analysis first."""
+    names = [f"{feature_id}-story.md".lower(), f"{feature_id}.md".lower()]
+    if (mode or "build").strip().lower() == "build":
+        names.insert(0, f"{feature_id}{ANALYSIS_SUFFIX}".lower())
+    return names
 
 
 def story_hash(text: str) -> str:
@@ -79,7 +91,7 @@ def story_hash(text: str) -> str:
 
 
 def read_story_from_ref(repo: Path, ref: str, feature_id: str,
-                        configured: str) -> tuple[str, str]:
+                        configured: str, mode: str = "build") -> tuple[str, str]:
     """Read the story for `feature_id` as it is on git ref `ref` (e.g.
     origin/PM_Sep), without touching the working tree.
 
@@ -114,7 +126,7 @@ def read_story_from_ref(repo: Path, ref: str, feature_id: str,
     places.append(entries)
     for names in places:
         by_name = {Path(n).name.lower(): n for n in names}
-        for name in story_file_names(feature_id):
+        for name in story_file_names(feature_id, mode):
             if feature_id and name in by_name:
                 path = by_name[name]
                 break

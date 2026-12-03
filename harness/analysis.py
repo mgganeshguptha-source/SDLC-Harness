@@ -8,8 +8,9 @@ the toolkit's analyze-bug template. Everything else is done here, in code:
                evidence was not enough to name a root cause; the run halts for
                the reporter instead of publishing a guess.
   publish()    stamps the document with the source it was analysed against
-               (commit, branch, story hash) and copies it to the story folder,
-               <attachments_dir>/<feature_id>-bug-analysis.md.
+               (commit, branch, story hash), copies the bug report's contract
+               line into it, and writes it to the story folder as
+               <attachments_dir>/<feature_id>-analysis.md.
   write_pr_body()  the pull-request text, with the reviewer's checklist.
 
 RELEASE SCOPE (release_scope.py)
@@ -19,12 +20,18 @@ changed, and writes a "Release scope check" section under the stamp: one row
 per file outside the release, with a reviewer decision (Approve / Reject). The
 build run reads the merged document, decisions included.
 
-WHY THE STORY FOLDER
-A lead reviews the document in a document-only pull request and merges it into
-the story branch. A later BUILD run of the same story then finds it next to the
-story file, where attachments.py already sends every .md to the phases that
-plan and write the fix. The two runs share nothing else — no state, no working
-branch — so the repo may change between them.
+THE DOCUMENT IS THE BUILD RUN'S STORY
+A lead reviews the document in a document-only pull request — the suggested
+code fix and the acceptance criteria included — edits it where needed, and
+merges it into the story branch. A later BUILD run of the same feature id reads
+stories/<id>/<id>-analysis.md AS ITS STORY (story_source.py gives it first place
+in build mode; analysis and unit-test runs never read it, and it is never sent
+as an attachment). The bug report stays as the developer wrote it. The two runs
+share nothing else — no state, no working branch — so the repo may change
+between them.
+
+The build run's dependency gate needs the contract line in its story, so the
+harness copies it from the bug report rather than asking the model for it.
 
 WHY THE HARNESS STAMPS THE SOURCE
 The build run needs to know which commit the analysis read, to tell whether the
@@ -52,7 +59,13 @@ STAMP_END = "<!-- harness:analysed-source:end -->"
 _STAMP_RE = re.compile(re.escape(STAMP_BEGIN) + r".*?" + re.escape(STAMP_END) + r"\n*",
                        re.DOTALL)
 
-DOC_SUFFIX = "-bug-analysis.md"
+DOC_SUFFIX = "-analysis.md"
+
+# The bug report's lines the build run needs in its story, copied by the harness.
+LINES_BEGIN = "<!-- harness:story-lines:begin -->"
+LINES_END = "<!-- harness:story-lines:end -->"
+_LINES_RE = re.compile(re.escape(LINES_BEGIN) + r".*?" + re.escape(LINES_END) + r"\n*",
+                       re.DOTALL)
 
 
 def workspace_doc(repo_root: Path) -> Path:
@@ -134,6 +147,66 @@ def stamped(text: str, src: dict) -> str:
     return (block + body).rstrip("\n") + "\n"
 
 
+def story_lines(text: str, bug_report: str) -> str:
+    """`text` with the bug report's contract line placed directly under the
+    analysed-source stamp, in a harness block (replaced on a re-publish)."""
+    import handoff as _HO
+    body = _LINES_RE.sub("", text)
+    m = _HO._LINE_RX.search(bug_report or "")
+    if not m:
+        return body
+    line = m.group(0).strip()
+    blk = f"{LINES_BEGIN}\n{line}\n{LINES_END}\n\n"
+    i = body.find(STAMP_END)
+    if i < 0:
+        return blk + body
+    j = i + len(STAMP_END)
+    return body[:j] + "\n\n" + blk + body[j:].lstrip("\n")
+
+
+FIX_HEADING = "Suggested code fix"
+AC_HEADING = "Acceptance criteria"
+# A template placeholder: <lower-case words>. "Mono<Owner>" or "List<String>"
+# in a criterion is code, not a placeholder.
+_PLACEHOLDER_RE = re.compile(r"<[a-z][a-z0-9 /,.'()-]*>")
+
+
+def _section(text: str, heading: str):
+    from release_scope import _section as _s
+    return _s(text, heading)
+
+
+def acceptance_criteria(text: str):
+    """The criteria lines of the document's Acceptance criteria section (list
+    items, comments removed). None when the section is missing."""
+    body = _section(text, AC_HEADING)
+    if body is None:
+        return None
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    return [ln.strip() for ln in body.splitlines()
+            if re.match(r"^\s*(?:[-*]|\d+[.)])\s+\S", ln)]
+
+
+def content_problems(text: str) -> list:
+    """What makes the document unusable as the build run's story: no suggested
+    code fix, no acceptance criteria, or a criterion still holding template
+    text. [] when it is usable. Checked when the analysis is published and
+    again when a build run starts from it (the reviewer may have edited it)."""
+    problems = []
+    fix = _section(text, FIX_HEADING)
+    if fix is None or not re.sub(r"<!--.*?-->", "", fix, flags=re.DOTALL).strip():
+        problems.append(f"no '{FIX_HEADING}' section, or it is empty")
+    acs = acceptance_criteria(text)
+    if not acs:
+        problems.append(f"no '{AC_HEADING}' section, or it lists no criterion")
+    else:
+        left = [a for a in acs if _PLACEHOLDER_RE.search(a)]
+        if left:
+            problems.append(f"{len(left)} acceptance criterion/criteria still hold "
+                            f"template text: " + "; ".join(a[:80] for a in left[:3]))
+    return problems
+
+
 def publish(repo_root: Path, cfg, run, scope_block: str | None = None) -> str:
     """Stamp the workspace document and copy it to the story folder. Returns the
     repo-relative path written. Raises FileNotFoundError when the model wrote
@@ -146,9 +219,11 @@ def publish(repo_root: Path, cfg, run, scope_block: str | None = None) -> str:
     out = repo_root / rel
     out.parent.mkdir(parents=True, exist_ok=True)
     final = stamped(text, analysed_source(repo_root, run))
+    final = story_lines(final, getattr(run, "story", "") or "")
     if scope_block:
         from release_scope import insert_block
-        final = insert_block(final, scope_block, STAMP_END)
+        final = insert_block(final, scope_block,
+                             LINES_END if LINES_END in final else STAMP_END)
     out.write_text(final, encoding="utf-8")
     # Keep the workspace copy identical, so the audit folder holds what was
     # published rather than the unstamped draft.
@@ -172,14 +247,19 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
         "repo, shared data or configuration?\n"
         "- [ ] Regression scope: is it enough to release the fix?\n"
         f"{scope_lines}\n"
+        "- [ ] Suggested code fix: is it the change you want made?\n"
+        "- [ ] Acceptance criteria: are they the ones the fix must meet? Edit, "
+        "add or remove criteria here.\n\n"
         "Correct the document in this pull request where it is wrong, and fill "
         "its **Lead approval** section. Merging this pull request is the approval.\n\n"
         "### What happens next\n\n"
         f"After the merge, run the harness for `{fid}` again with `mode: build` "
-        "and the same base branch. That run reads this document from the story "
-        "folder, together with the code as it is then, and makes the fix. It "
-        "follows the fix option and the release-scope decisions recorded here: "
-        "a file marked Reject must not be changed.\n\n"
+        f"and the same base branch. That run reads `{rel}` **as its story** — "
+        "the suggested fix and acceptance criteria as you left them — together "
+        "with the code as it is then, and makes the fix. It follows the release-"
+        "scope decisions recorded here: a file marked Reject must not be changed. "
+        "It halts before planning if an acceptance criterion still holds "
+        "template text or a release-scope row has no decision.\n\n"
         "### Limits of this analysis\n\n"
         "- It was made by reading the code. Nothing was compiled or run.\n"
         "- Callers and consumers were found by the model reading and searching "

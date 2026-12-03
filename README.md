@@ -79,9 +79,10 @@ What the harness does after the phase, in code (`analysis.py`):
    branch and re-run with `resume: true`.
 2. **Stamp.** Records the commit, branch and bug-report hash the analysis read,
    at the top of the document. The model is not asked for these.
-3. **Publish.** Copies the document to
-   `stories/<feature_id>/<feature_id>-bug-analysis.md` and writes the PR body with
-   the reviewer's checklist.
+3. **Publish.** The document must have a *Suggested code fix* and *Acceptance
+   criteria* (it halts otherwise). The harness copies the bug report's contract
+   line into it, writes it to `stories/<feature_id>/<feature_id>-analysis.md`
+   and writes the PR body with the reviewer's checklist.
 4. **Release scope** (`release_scope.py`). When the bug report has a
    `**Release PRs:** #412, #418` line, the harness fetches the files those pull
    requests changed (before the model runs; an unreadable PR halts) and compares
@@ -94,15 +95,18 @@ What the harness does after the phase, in code (`analysis.py`):
 5. **Pull request.** The workflow opens a PR from
    `harness/<feature>/analysis-<actor>-<date>-<run_id>` carrying exactly that file.
 
-A lead reviews the document in the PR, corrects it and merges it into the story
-branch. The fix is a **separate build run** of the same `feature_id`
-(`mode: build`): the document sits in the story folder, so it reaches the
-context, design, planning, coding, review and validation phases as a story
-attachment, alongside the code as it is at that time. The context, planning
-and coding prompts are told the document is binding (its chosen fix option and
-its release-scope decisions). Two deterministic checks back that up: the build
-run halts before `context` when a flagged file has no decision, and after
-`coding` when the run changed a file the reviewer rejected or left undecided.
+A lead reviews the document in the PR, edits the fix and acceptance criteria
+where needed, and merges it into the story branch. The fix is a **separate build
+run** of the same `feature_id` (`mode: build`): it reads
+`<feature_id>-analysis.md` **as its story** (build mode looks for it before
+`<feature_id>-story.md` and `<feature_id>.md`; analysis and unit-test runs never
+read it, and it is never sent as an attachment). The bug report is left as the
+developer wrote it. The context, planning and coding prompts are told to make
+the suggested fix, use its acceptance criteria and respect its release-scope
+decisions. Deterministic checks back that up: the build run halts before
+`context` when a criterion still holds template text, the fix or criteria
+section is missing, or a flagged file has no decision; and after `coding` when
+the run changed a file the reviewer rejected or left undecided.
 
 Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory

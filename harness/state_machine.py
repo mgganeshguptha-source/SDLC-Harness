@@ -2024,6 +2024,25 @@ class StateMachine:
             run.halt_detail = f"analysis: {len(questions)} open question(s)"
             run.save(self.harness_dir)
             return True
+        # ---- STORY CONTENT ----
+        # The document becomes the build run's story: it must carry a suggested
+        # code fix and acceptance criteria the reviewer can edit.
+        try:
+            _ctext = doc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            _ctext = ""
+        _cprob = AN.content_problems(_ctext)
+        if _cprob:
+            run.completed_phases = [p for p in run.completed_phases if p != phase.id]
+            self.log("  ! ANALYSIS INCOMPLETE — the document cannot be the build "
+                     "run's story: " + "; ".join(_cprob) + ". It was NOT published. "
+                     "Re-run with resume=true; the analysis phase runs again.")
+            run.status = "halted"
+            run.halt_gate = HG.ARTIFACT_MISSING
+            run.halt_detail = ("analysis: " + "; ".join(_cprob))[:200]
+            run.save(self.harness_dir)
+            return True
+
         # ---- RELEASE SCOPE (release_scope.py) ----
         # The harness, not the model, compares the fix's files with the files
         # the release's pull requests changed. Files outside them are flagged
@@ -2154,6 +2173,20 @@ class StateMachine:
                     self.repo_root, _HCrsb.load(self.harness_dir), run.feature_id)
             except Exception:
                 rel, dec = None, {}
+            import analysis as _ANb
+            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+                _bp = _ANb.content_problems(run.story or "")
+                if _bp:
+                    self.log(f"  ! STORY — the approved analysis "
+                             f"{run.story_path} cannot be built as it stands: "
+                             + "; ".join(_bp) + ".")
+                    self.log("    Fix it on the story branch, then start the build "
+                             "run again.")
+                    run.status = "halted"
+                    run.halt_gate = HG.CLARIFICATION
+                    run.halt_detail = ("analysis story: " + "; ".join(_bp))[:200]
+                    run.save(self.harness_dir)
+                    return True
             open_rows = sorted(f for f, d in dec.items() if d == "undecided")
             if open_rows:
                 self.log(f"  ! RELEASE SCOPE — the approved analysis {rel} flags "

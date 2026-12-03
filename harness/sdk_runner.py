@@ -1523,26 +1523,21 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     # and write the fix.
     _approved_analysis_block = ""
     if phase.id in ("context", "prompt_steps", "coding") and \
-            (getattr(run, "mode", None) or "build") == "build":
-        try:
-            import analysis as _AN
-            from config import HarnessConfig as _HCaa
-            _aa_rel = _AN.doc_rel(_HCaa.load(Path(repo_root) / ".harness"), run.feature_id)
-            if (Path(repo_root) / _aa_rel).is_file():
-                _approved_analysis_block = (
-                    f"APPROVED BUG ANALYSIS: {rr}/{_aa_rel} (also attached) was "
-                    f"reviewed and merged by a lead. Treat it as binding: fix the root "
-                    f"cause it names with the fix option its Lead approval section "
-                    f"chose. In its 'Release scope check' table, a file whose reviewer "
-                    f"decision is Reject (or still 'Approve / Reject') must NOT be "
-                    f"created or changed; plan the fix without it, and if that is not "
-                    f"possible, say so as a blocker instead of changing the file. "
-                    f"Where the code differs from the file and line references in the "
-                    f"analysis (it was written against the commit recorded at its "
-                    f"top), follow the code and say what differed.\n"
-                )
-        except Exception:
-            _approved_analysis_block = ""
+            (getattr(run, "mode", None) or "build") == "build" and \
+            (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+        _approved_analysis_block = (
+            f"THIS STORY IS AN APPROVED BUG ANALYSIS ({run.story_path}), reviewed "
+            f"and merged by a lead. Build the fix it describes: its 'Suggested "
+            f"code fix' section is the change to make, and its 'Acceptance "
+            f"criteria' section holds the acceptance criteria — use them as the "
+            f"story's acceptance criteria, as written. In its 'Release scope "
+            f"check' table, a file whose reviewer decision is Reject (or still "
+            f"'Approve / Reject') must NOT be created or changed; plan the fix "
+            f"without it, and if that is not possible, say so as a blocker instead "
+            f"of changing the file. Where the code differs from the analysis's file "
+            f"and line references (it was written against the commit recorded at "
+            f"its top), follow the code and say what differed.\n"
+        )
 
     _repo_instr = f"{rr}/.github/copilot-instructions.md"
     base = {
@@ -1581,6 +1576,14 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"root cause that is wrong costs far more than a question. When nothing "
             f"blocks, write 'None.' there and do not use the marker anywhere.\n"
             f"{_analysis_followup}"
+            f"THIS DOCUMENT BECOMES THE STORY of the later build run that makes the "
+            f"fix, after a person reviews it. Fill the template's 'Suggested code "
+            f"fix' section (the change for the recommended option, file by file, "
+            f"with short before/after code where it helps) and its 'Acceptance "
+            f"criteria' section (one '- AC-n:' line per observable, testable "
+            f"result; AC-1 is the bug itself no longer happening; then one per "
+            f"regression item that must hold). Do not leave template text in "
+            f"either section; the harness does not publish a document without them.\n"
             f"{_release_scope_block}"
             f"Leave the template's lead approval section unfilled; the reviewer "
             f"fills it. Do not write a commit id or branch name: the harness "

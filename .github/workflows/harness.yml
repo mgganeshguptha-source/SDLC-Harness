@@ -58,10 +58,10 @@ on:
           -> PR with the code change. analysis: bug-fix analysis only — reads
           the bug report (stories/<feature_id>.md plus its evidence in
           stories/<feature_id>/) and the code, and opens a PR that holds ONE
-          file, the root-cause and impact document
-          (stories/<feature_id>/<feature_id>-bug-analysis.md). No code is
-          changed. A lead reviews and merges that PR; a later build run of the
-          same feature_id reads the document from the story folder.
+          file, the root-cause and impact document with a suggested fix and
+          acceptance criteria (stories/<feature_id>/<feature_id>-analysis.md).
+          No code is changed. A lead reviews, edits and merges that PR; a later
+          build run of the same feature_id reads that document as its story.
           unit-test: unit tests for EXISTING code (no story needed). The harness
           picks the classes (test_targets, else the repo's unit_test config),
           measures their coverage, then unit_testing -> build + coverage gate
@@ -1024,7 +1024,7 @@ jobs:
           git config user.name "harness-bot"
           git config user.email "harness-bot@users.noreply.github.com"
 
-          # ANALYSIS MODE: the PR holds exactly ONE file — the bug-analysis
+          # ANALYSIS MODE: the PR holds exactly ONE file — the analysis
           # document the engine published to the story folder (run-state
           # analysis_doc). Nothing else the run touched is carried, so an
           # analysis run can never put code into a PR. The mode is read from
@@ -1034,7 +1034,7 @@ jobs:
             DOC=$(python3 -c "import json;print(json.load(open('.harness/run-state.json')).get('analysis_doc') or '')" 2>/dev/null || true)
             case "$DOC" in
               ""|/*|*..*) DOC="" ;;
-              *-bug-analysis.md) ;;
+              *-analysis.md) ;;
               *) DOC="" ;;
             esac
             if [ -z "$DOC" ] || [ ! -f "$DOC" ]; then

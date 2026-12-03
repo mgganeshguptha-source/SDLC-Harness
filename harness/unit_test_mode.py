@@ -569,7 +569,8 @@ def task_notes(repo_root, feature_id: str, story_file: str) -> tuple:
     belongs to some other story."""
     try:
         from story_source import resolve_story_file
-        path, per_story = resolve_story_file(Path(repo_root), feature_id, story_file)
+        path, per_story = resolve_story_file(Path(repo_root), feature_id, story_file,
+                                             "unit-test")
         if per_story and path.is_file():
             rel = path.relative_to(repo_root) if path.is_relative_to(repo_root) else path
             return path.read_text(encoding="utf-8").strip(), str(rel).replace("\\", "/")

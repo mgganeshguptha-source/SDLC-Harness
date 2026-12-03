@@ -51,7 +51,12 @@ def _doc(files_section: str) -> str:
             f"{files_section}\n"
             "## 7. Impact analysis (recommended option)\n\nNone found (searched \"getFullName\").\n\n"
             "## 11. Open questions and assumptions\n\n### Blocking questions\n\nNone.\n\n"
-            "## 12. Lead approval\n\n| Item | Decision | Notes |\n|---|---|---|\n")
+            "## 12. Suggested code fix\n\n### `src/main/java/owner/Owner.java`\n\n"
+            "- **Change:** join first and last name\n\n"
+            "## 13. Acceptance criteria\n\n"
+            "- AC-1: GET /owners/1 returns fullName 'George Franklin'.\n"
+            "- AC-2: a missing last name returns the first name alone.\n\n"
+            "## 14. Lead approval\n\n| Item | Decision | Notes |\n|---|---|---|\n")
 
 
 FILES_TABLE = (
@@ -205,7 +210,7 @@ def test_missing_file_list_halts_and_publishes_nothing():
     run, repo, hd, ex = _drive(_doc(""), STORY_PRS)
     assert run.status == "halted" and run.halt_gate == HG.RELEASE_SCOPE
     assert "bug_analysis" not in run.completed_phases
-    assert not (repo / "stories/PC-9/PC-9-bug-analysis.md").exists()
+    assert not (repo / "stories/PC-9/PC-9-analysis.md").exists()
 
 
 def test_unreadable_pr_halts_before_the_model():
@@ -260,11 +265,11 @@ def test_build_run_is_bound_by_the_approved_analysis():
     from phases import phase_by_id
     with tempfile.TemporaryDirectory() as d:
         repo, hd = _setup(d)
-        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context")
+        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context",
+                       story_path="stories/PC-9.md")
         assert "APPROVED BUG ANALYSIS" not in build_task_prompt(phase_by_id("context"), run, repo)
-        rel = AN.doc_rel(HarnessConfig(), "PC-9")
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(_doc(FILES_TABLE), encoding="utf-8")
+        run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="context",
+                       story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         for pid in ("context", "prompt_steps", "coding"):
             p = build_task_prompt(phase_by_id(pid), run, repo)
             assert "APPROVED BUG ANALYSIS" in p and "Reject" in p, pid
@@ -333,6 +338,83 @@ def test_build_halts_when_coding_changes_a_rejected_file():
             assert sm._release_scope_build_gate(run) is False
         finally:
             PE._changed = old
+
+
+# ------------------------------------- the analysis is the build run's story
+def test_build_mode_reads_the_analysis_as_the_story():
+    from story_source import resolve_story_file, story_file_names
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d)
+        (repo / "stories/OP014-3456").mkdir(parents=True)
+        (repo / "stories/OP014-3456.md").write_text("bug report", encoding="utf-8")
+        p, _ = resolve_story_file(repo, "OP014-3456", "stories/current-story.md", "build")
+        assert p.name == "OP014-3456.md"                       # no analysis yet
+        (repo / "stories/OP014-3456/OP014-3456-analysis.md").write_text("analysis",
+                                                                        encoding="utf-8")
+        p, per = resolve_story_file(repo, "OP014-3456", "stories/current-story.md", "build")
+        assert p.name == "OP014-3456-analysis.md" and per
+        for mode in ("analysis", "unit-test"):
+            p, _ = resolve_story_file(repo, "OP014-3456", "stories/current-story.md", mode)
+            assert p.name == "OP014-3456.md", mode
+    assert story_file_names("X-1")[0] == "x-1-analysis.md"
+    assert "x-1-analysis.md" not in story_file_names("X-1", "analysis")
+
+
+def test_analysis_is_never_an_attachment():
+    import attachments as ATT
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "OP014-3456"
+        f.mkdir()
+        for n in ("OP014-3456-analysis.md", "trace.log"):
+            (f / n).write_text("x", encoding="utf-8")
+        assert [p.name for p in ATT.discover(f)] == ["trace.log"]
+
+
+def test_published_analysis_carries_the_contract_line():
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
+    assert run.analysis_doc == "stories/PC-9/PC-9-analysis.md"
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    import handoff as HO
+    assert HO.parse_requirement(pub).status == "none"
+    assert pub.index(AN.LINES_END) < pub.index(RS.BLOCK_BEGIN)
+    body = (hd / "pr-body.md").read_text(encoding="utf-8")
+    assert "as its story" in body and "Acceptance criteria" in body
+
+
+def test_document_without_fix_or_criteria_is_not_published():
+    no_ac = _doc(FILES_TABLE).split("## 13. Acceptance criteria")[0] + "## 14. Lead approval\n"
+    run, repo, hd, ex = _drive(no_ac, STORY_PRS)
+    assert run.status == "halted" and run.halt_gate == HG.ARTIFACT_MISSING
+    assert "Acceptance criteria" in run.halt_detail
+    assert not (repo / "stories/PC-9/PC-9-analysis.md").exists()
+
+
+def test_content_problems():
+    ok = _doc(FILES_TABLE)
+    assert AN.content_problems(ok) == []
+    tpl = ok.replace("- AC-2: a missing last name returns the first name alone.",
+                     "- AC-2: <a behaviour from section 8 that must still hold>")
+    assert "template text" in AN.content_problems(tpl)[0]
+    # Code in a criterion is not a placeholder.
+    code = ok.replace("returns the first name alone", "returns Mono<Owner> with the first name")
+    assert AN.content_problems(code) == []
+
+
+def test_build_halts_when_the_analysis_story_still_holds_template_text():
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        sm, run = _sm_build(repo, hd)
+        run.story_path = "stories/PC-9/PC-9-analysis.md"
+        run.story = _doc(FILES_TABLE).replace(
+            "- AC-1: GET /owners/1 returns fullName 'George Franklin'.",
+            "- AC-1: <given the reproduction from section 1, the expected behaviour now happens>")
+        assert sm._prepare_release_scope(run, phase_by_id("context")) is True
+        assert run.halt_gate == HG.CLARIFICATION and "template text" in run.halt_detail
+        sm, run = _sm_build(repo, hd)
+        run.story_path = "stories/PC-9/PC-9-analysis.md"
+        run.story = _doc(FILES_TABLE)
+        assert sm._prepare_release_scope(run, phase_by_id("context")) is False
 
 
 if __name__ == "__main__":

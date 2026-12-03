@@ -61,17 +61,19 @@ one cannot be read, the run halts before the model is called.
 ## What comes back
 
 A pull request into the story branch with one file,
-`stories/<feature_id>/<feature_id>-bug-analysis.md`: symptom, execution path,
+`stories/<feature_id>/<feature_id>-analysis.md`: symptom, execution path,
 root cause with file and line, alternatives ruled out, fix options, impact
-analysis, regression scope and open questions. No code is changed.
+analysis, regression scope, open questions, a **suggested code fix** and
+**acceptance criteria**. No code is changed.
 
-Review it, correct it in the pull request, fill its **Lead approval** section,
-set **Approve** or **Reject** for each row of its **Release scope check** table
-(when there is one) and merge. Then run the harness again for the same `feature_id` with
-`mode: build` to make the fix. The build run halts if a release-scope row has
-no decision, and halts if it changes a file you rejected. Before that build run, add the acceptance
-criteria for the fix to the report (the build run's context phase asks for them
-otherwise).
+Review it in the pull request: edit the suggested code fix and the acceptance
+criteria where needed, fill its **Lead approval** section, set **Approve** or
+**Reject** for each row of its **Release scope check** table (when there is
+one) and merge. Then run the harness again for the same `feature_id` with
+`mode: build`. The build run reads `<feature_id>-analysis.md` as its story;
+this bug report is not changed and not used by it. The build run halts if a
+criterion still holds template text, if a release-scope row has no decision,
+or if it changes a file you rejected.
 
 ## If the run halts with questions
 
