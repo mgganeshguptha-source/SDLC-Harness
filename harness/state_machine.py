@@ -592,6 +592,17 @@ class StateMachine:
             except Exception as _e:
                 self.log(f"  [failing-tests] snapshot skipped ({type(_e).__name__})")
 
+        # unit_testing must write a test or say why none is needed (#7).
+        _tw_before = None
+        if not _skip and phase.id == "unit_testing":
+            try:
+                import tests_written as _TWb
+                from config import HarnessConfig as _HCtw
+                _tw_before = _TWb.snapshot(self.repo_root,
+                                           _HCtw.load(self.harness_dir, repo_root=self.repo_root))
+            except Exception as _e:
+                self.log(f"  [tests] snapshot skipped ({type(_e).__name__})")
+
         if _skip:
             self.log(f"  [harness] '{phase.id}' skipped by config (skip_phases) — "
                      f"no AI work; its gates still run.")
@@ -621,6 +632,14 @@ class StateMachine:
                 run.status = "running"
                 run.save(self.harness_dir)
                 return run
+
+        if _tw_before is not None and code == ExitCode.OK:
+            try:
+                import tests_written as _TWa
+                if _TWa.after_phase(self, run, phase, _tw_before):
+                    return run
+            except Exception as _e:
+                self.log(f"  [tests] check skipped ({type(_e).__name__}: {_e})")
 
         # Contract hand-off: the documentation phase wrote the contract for the
         # next story (when the change touched contract files). Stamp, PII-scan
@@ -657,6 +676,13 @@ class StateMachine:
                     self.log("  [baseline] already-failing tests listed in the PR body")
             except Exception as _e:
                 self.log(f"  [baseline] PR note skipped ({type(_e).__name__})")
+            # unit_testing wrote no test and said why (tests_written.py, #7).
+            try:
+                import tests_written as _TWp
+                if _TWp.add_to_pr_body(self.repo_root, run):
+                    self.log("  [tests] no-tests reason added to the PR body")
+            except Exception as _e:
+                self.log(f"  [tests] PR note skipped ({type(_e).__name__})")
             # Unit-test mode: the measured before/after coverage table, the
             # files left for a later batch and any suspected defects.
             try:
@@ -844,17 +870,17 @@ class StateMachine:
                 _cfgp = _HCp.load(self.harness_dir, repo_root=self.repo_root)
                 _pf = self.repo_root / ".harness" / "prompt-steps.md"
                 _pr = check_plan(self.repo_root, _pf, _cfgp.target_module, log=self.log)
-                if _pr.missing_dirs:
+                if _pr.halts:
                     _m = _plan_msg(_pr, _pf)
                     self.log(_m)
                     run.status = "halted"
                     run.halt_gate = HG.SCOPE
-                    run.halt_detail = "plan references directories that do not exist"
+                    run.halt_detail = ("plan changes files outside this repository"
+                                       if _pr.outside else
+                                       "plan references directories that do not exist")
                     run.last_feedback = _m
                     run.save(self.harness_dir)
                     return run
-                if _pr.checked:
-                    self.log(f"  [harness] plan paths: {_pr.checked} checked, all resolve")
                 # External classes: same stage, same reason. Finding a missing
                 # dependency in coding costs a full phase (OP018-6434).
                 _ext = check_external(_pf, log=self.log)

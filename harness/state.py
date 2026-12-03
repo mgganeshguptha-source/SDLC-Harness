@@ -73,6 +73,8 @@ class RunState:
     # repo-relative src/main files the coding phase actually wrote this run. Used
     # by the per-change coverage gate to scope coverage to ONLY the changed classes.
     changed_main_files: list = field(default_factory=list)
+    # unit_testing wrote no test and gave this reason (tests_written.py, #7).
+    no_tests_reason: str = ""
     # --- observability ---
     # WHICH gate stopped the run, from the closed vocabulary in halt_gates.py.
     # Free text here would not aggregate, which is the whole point of recording it.

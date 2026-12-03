@@ -752,6 +752,110 @@ def _is_environment_failure(exit_code: int, output: str) -> bool:
     return classify_environment_failure(exit_code, output) is not None
 
 
+# ---------------------------------------------------------------- B8: scoped tests
+# test_scope: changed (frontend). The repo's existing specs may be out of date
+# and not compile; Karma cannot itemise results per test, so one broken old spec
+# fails every run. Instead the gate runs only the spec files this run wrote or
+# changed, passed to `ng test` as --include=<file>.
+_OFF_WORDS = {"off", "none", "false", "no", "skip"}
+
+
+def run_spec_files(repo_root: Path) -> list:
+    """Spec files this run wrote or changed: against the base branch when known
+    (includes work committed on harness-wip by an earlier run), otherwise the
+    working tree against HEAD. Untracked files count. Deleted files do not."""
+    import handoff as _HO
+    repo_root = Path(repo_root)
+    files = []
+    try:
+        base = _HO.base_ref_from_env()
+        files = _HO.changed_files(repo_root, base) if base else []
+    except Exception:
+        files = []
+    if not files:
+        for args in (["diff", "--name-only", "--diff-filter=ACMRT", "HEAD"],
+                     ["ls-files", "--others", "--exclude-standard"]):
+            try:
+                r = subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True,
+                                   text=True, timeout=60)
+                if r.returncode == 0:
+                    files += [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+            except Exception:
+                pass
+    out = set()
+    for f in files:
+        f = f.replace("\\", "/")
+        if (f.endswith(".spec.ts") and "node_modules/" not in f
+                and not f.startswith((".harness/", ".github/"))
+                and (repo_root / f).is_file()):
+            out.add(f)
+    return sorted(out)
+
+
+def _strip_module(spec: str, cmd: str, module: str) -> str:
+    """A test_command that first does `cd <module>` runs ng test inside it, so
+    the --include paths must be relative to that folder."""
+    m = (module or "").strip().strip("/")
+    if m and re.search(r"\bcd\s+\.?/?" + re.escape(m) + r"/?(\s|&|;|$)", cmd) \
+            and spec.startswith(m + "/"):
+        return spec[len(m) + 1:]
+    return spec
+
+
+def scoped_test_command(cfg, specs: list) -> str:
+    """test_command with an --include for each spec file. {spec_files} in the
+    command marks where the list goes; otherwise it is appended to the last
+    command, after ' -- ' when that command is an npm/yarn/pnpm test script."""
+    import shlex
+    raw = (getattr(cfg, "test_command", "") or "").rstrip()
+    module = getattr(cfg, "target_module", "") or ""
+    inc = " ".join("--include=" + shlex.quote(_strip_module(f, raw, module)) for f in specs)
+    if "{spec_files}" in raw:
+        return raw.replace("{spec_files}", inc)
+    last = re.split(r"&&|\|\||;", raw)[-1]
+    if re.search(r"\bng\s+test\b", last):
+        return f"{raw} {inc}"
+    if re.search(r"\b(npm|pnpm|yarn)\s+(run\s+)?test\b", last):
+        sep = " " if re.search(r"(^|\s)--(\s|$)", last) else " -- "
+        return f"{raw}{sep}{inc}"
+    return f"{raw} {inc}"
+
+
+SCOPED_TESTS_NOTE = (
+    "\nWHICH TESTS RUN (test_scope: changed): the harness runs ONLY the spec files you "
+    "write or change in this run, with ng test --include. The repo's other spec files "
+    "are NOT run and many of them are out of date. So: (1) put every test for this "
+    "change in a spec file you write or change now; (2) if you extend an existing spec "
+    "file, you own all of it — it will be compiled and run, so bring anything stale in "
+    "it up to date with the current code (imports, renamed or removed members, removed "
+    "Angular testing APIs such as 'async' -> 'waitForAsync'); (3) a spec file that "
+    "imports another stale spec or helper is run too, so prefer self-contained specs.\n")
+
+
+def scoped_tests_note(cfg) -> str:
+    """Prompt text for the test-writing phase when test_scope is 'changed'."""
+    try:
+        return SCOPED_TESTS_NOTE if cfg is not None and cfg.scoped_tests() else ""
+    except Exception:
+        return ""
+
+
+def _no_spec_gap(cfg, changed_files) -> str:
+    """When no spec file ran: the reason the gate must fail, or '' when it may
+    pass. Production TypeScript changed and a coverage bar is set => there is
+    no test evidence for the change."""
+    if not (getattr(cfg, "min_coverage", 0) or 0) > 0:
+        return ""
+    ts = [f for f in (changed_files or []) if str(f).endswith(".ts")
+          and not str(f).endswith(".spec.ts")]
+    if not ts:
+        return ""
+    return (f"No spec file was written or changed for the changed code ({', '.join(ts[:8])}"
+            f"{' ...' if len(ts) > 8 else ''}), so no test ran and coverage cannot be "
+            f"measured (test_scope: changed runs only this run's spec files). Write "
+            f"<name>.spec.ts next to each changed file.")
+
+
 def run_validation(repo_root: Path, harness_dir: Path, log=print,
                    changed_files: list | None = None,
                    known_failing: list | None = None,
@@ -828,8 +932,34 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
             log(f"  [harness] formatting step error: {type(e).__name__}: {e} (continuing)")
 
     cmd = compile_command or cfg.resolved_test_command()
-    _what = ("compile check" if compile_command
-             else "baseline build" if baseline else "validation")
+    # ---- B8: run only this run's spec files (test_scope: changed) ----
+    _no_specs = False
+    if not compile_command and not baseline and getattr(cfg, "scoped_tests", lambda: False)():
+        _specs = run_spec_files(repo_root)
+        if _specs:
+            cmd = scoped_test_command(cfg, _specs)
+            log(f"  [harness] test_scope: changed — running only the {len(_specs)} spec "
+                f"file(s) this run wrote or changed: {', '.join(_specs[:10])}"
+                f"{' ...' if len(_specs) > 10 else ''}")
+        else:
+            _no_specs = True
+            _build = (getattr(cfg, "compile_command", "") or "").strip()
+            _gap = _no_spec_gap(cfg, changed_files)
+            if _build and _build.lower() not in _OFF_WORDS and not _gap:
+                cmd = _build
+                log("  [harness] test_scope: changed — no spec file was written or changed "
+                    "in this run; building only (compile_command)")
+            else:
+                if _gap:
+                    log("  ! NO TESTS FOR THE CHANGE: " + _gap)
+                    return ValidationResult(False, 0, "NO TESTS FOR THE CHANGE", _gap,
+                                            failure_kind="coverage",
+                                            coverage_target=cfg.min_coverage)
+                log("  [harness] test_scope: changed — no spec file was written or changed "
+                    "in this run and no compile_command is set; nothing to run")
+                return ValidationResult(True, 0, "NO TESTS RUN — no spec file changed", "")
+    _what = ("baseline build" if baseline
+             else "compile check" if compile_command else "validation")
     log(f"  [harness] running {_what}: {cmd}")
     log(f"  [harness] cwd: {repo_root}")
     log(f"  [harness] build output is collected and shown when the command ends "
@@ -980,6 +1110,8 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
     cov_measured: list = []
     if baseline or compile_command:
         pass          # these checks measure nothing: no coverage gate
+    elif _no_specs:
+        pass          # build only (B8): no spec ran, nothing to measure
     elif passed and cfg.min_coverage > 0 and cfg.resolved_coverage_format() == "istanbul":
         # ---- ISTANBUL (Karma / Jest json-summary) — frontend, backlog B5 ----
         # The report is normally written by the TEST command itself (e.g.
