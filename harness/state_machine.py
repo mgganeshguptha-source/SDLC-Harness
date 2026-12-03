@@ -590,6 +590,8 @@ class StateMachine:
                 return run
             if self._prepare_reference_repos(run, phase):
                 return run
+            if self._prepare_release_scope(run, phase):
+                return run
 
         # Tests that already failed on the base branch: snapshot their methods
         # before a phase that may edit tests (failing_tests.py).
@@ -785,6 +787,13 @@ class StateMachine:
             run.halt_gate = HG.SCOPE
             run.save(self.harness_dir)
             return run
+
+        # ---- RELEASE SCOPE (build run after an approved analysis) ----
+        # The lead rejected a fix outside the release; the run changed it anyway.
+        if code == ExitCode.OK and phase.id == "coding" and \
+                (getattr(run, "mode", None) or "build") == "build":
+            if self._release_scope_build_gate(run):
+                return run
 
         if code == ExitCode.SCOPE_VIOLATION:
             from config import HarnessConfig as _HC
@@ -2015,10 +2024,52 @@ class StateMachine:
             run.halt_detail = f"analysis: {len(questions)} open question(s)"
             run.save(self.harness_dir)
             return True
+        # ---- RELEASE SCOPE (release_scope.py) ----
+        # The harness, not the model, compares the fix's files with the files
+        # the release's pull requests changed. Files outside them are flagged
+        # in the document for the reviewer; a missing file list halts.
+        import release_scope as RS
+        _scope = dict(getattr(run, "release_scope", None) or {})
+        try:
+            _cfgrs = _HCan.load(self.harness_dir, repo_root=self.repo_root)
+            _is_test = _cfgrs.is_test_file
+        except Exception:
+            _is_test = None
+        try:
+            _text = doc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            _text = ""
+        _res = RS.check(_text, _scope, self.repo_root, is_test=_is_test)
+        if not _res["ok"]:
+            run.completed_phases = [p for p in run.completed_phases if p != phase.id]
+            self.log(f"  ! RELEASE SCOPE — {_res['problem']}. The document was NOT "
+                     f"published. Re-run with resume=true; the analysis phase runs "
+                     f"again and must list the files.")
+            run.status = "halted"
+            run.halt_gate = HG.RELEASE_SCOPE
+            run.halt_detail = "analysis: no list of the fix's files"
+            run.save(self.harness_dir)
+            return True
+        if _scope.get("status") == RS.RESOLVED:
+            _scope["flagged"] = [f["file"] for f in _res["flagged"]]
+            run.release_scope = _scope
+            if _res["flagged"]:
+                self.log(f"  [release-scope] {len(_res['flagged'])} file(s) the fix "
+                         f"would change are OUTSIDE the release PRs — flagged for the "
+                         f"reviewer:")
+                for f in _res["flagged"]:
+                    self.log("      • " + f["file"])
+            else:
+                self.log("  [release-scope] every application file the fix changes "
+                         "is inside the release PRs")
+        else:
+            self.log("  [release-scope] no release PRs in the bug report — not checked")
         try:
             cfg = _HCan.load(self.harness_dir)
-            rel = AN.publish(self.repo_root, cfg, run)
-            AN.write_pr_body(self.repo_root, run, rel)
+            rel = AN.publish(self.repo_root, cfg, run,
+                             scope_block=RS.block(_scope, _res))
+            AN.write_pr_body(self.repo_root, run, rel,
+                             scope_lines=RS.pr_body_lines(_scope, _res))
         except Exception as e:
             msg = (f"analysis document could not be published "
                    f"({type(e).__name__}: {e})")
@@ -2084,6 +2135,98 @@ class StateMachine:
         run.halt_gate = HG.REFERENCE_REPO
         run.halt_detail = problem[:200]
         run.last_feedback = msg
+        run.save(self.harness_dir)
+        return True
+
+    def _prepare_release_scope(self, run: RunState, phase: Phase) -> bool:
+        """Analysis mode: read the bug report's Release PRs line and fetch the
+        files those pull requests changed, before the model is called. Runs on
+        every entry, so a resume picks up an edited line. True when it HALTED."""
+        from config import ANALYSIS_PHASE
+        import release_scope as RS
+        # BUILD run after an approved analysis: every file the analysis flagged
+        # as outside the release must carry the lead's decision before any
+        # planning starts.
+        if phase.id == "context" and (getattr(run, "mode", None) or "build") == "build":
+            try:
+                from config import HarnessConfig as _HCrsb
+                rel, dec = RS.approved_doc_decisions(
+                    self.repo_root, _HCrsb.load(self.harness_dir), run.feature_id)
+            except Exception:
+                rel, dec = None, {}
+            open_rows = sorted(f for f, d in dec.items() if d == "undecided")
+            if open_rows:
+                self.log(f"  ! RELEASE SCOPE — the approved analysis {rel} flags "
+                         f"{len(open_rows)} file(s) outside the release with no "
+                         f"reviewer decision:")
+                for f in open_rows:
+                    self.log("      • " + f)
+                self.log("    Replace 'Approve / Reject' with Approve or Reject for each "
+                         "row in its 'Release scope check' table on the story branch, "
+                         "then start the build run again.")
+                run.status = "halted"
+                run.halt_gate = HG.RELEASE_SCOPE
+                run.halt_detail = f"approved analysis: {len(open_rows)} undecided release-scope row(s)"
+                run.save(self.harness_dir)
+                return True
+            return False
+        if phase.id != ANALYSIS_PHASE:
+            return False
+        try:
+            scope = RS.resolve(self.repo_root, run.story)
+        except RuntimeError as e:
+            self.log(f"  ! RELEASE SCOPE — the release pull requests could not be "
+                     f"read: {e}")
+            self.log("    Fix the **Release PRs:** line in the bug report (numbers "
+                     "of pull requests in this repository, or None), or give the "
+                     "token read access to them, then re-run with resume=true.")
+            run.status = "halted"
+            run.halt_gate = HG.RELEASE_SCOPE
+            run.halt_detail = f"release PRs unreadable: {str(e)[:160]}"
+            run.save(self.harness_dir)
+            return True
+        run.release_scope = scope
+        if scope.get("status") == RS.RESOLVED:
+            prs = ", ".join(f"#{p['number']}" for p in scope["prs"]) or "(none here)"
+            self.log(f"  [release-scope] release PRs {prs}: "
+                     f"{len(scope['files'])} file(s) in this folder")
+            if scope.get("other_repos"):
+                self.log(f"  [release-scope] other repositories, not checked: "
+                         f"{', '.join(scope['other_repos'])}")
+        return False
+
+    def _release_scope_build_gate(self, run: RunState) -> bool:
+        """After coding in a build run: a file the approved analysis's reviewer
+        rejected (or left undecided) must be unchanged. True when it HALTED.
+        Nothing is reverted: the change stays on the WIP branch for the person
+        who decides."""
+        import release_scope as RS
+        try:
+            from config import HarnessConfig as _HCrg
+            rel, dec = RS.approved_doc_decisions(
+                self.repo_root, _HCrg.load(self.harness_dir), run.feature_id)
+        except Exception:
+            return False
+        barred = {f for f, d in dec.items() if d != "approve"}
+        if not barred:
+            return False
+        try:
+            import pr_evidence as _PE
+            changed = set(_PE._changed(self.repo_root))
+        except Exception:
+            changed = set()
+        hit = sorted(barred & changed)
+        if not hit:
+            return False
+        self.log(f"  ! RELEASE SCOPE — coding changed {len(hit)} file(s) the approved "
+                 f"analysis {rel} did not approve outside the release:")
+        for f in hit:
+            self.log(f"      • {f} ({dec[f]})")
+        self.log("    The run stops here. Either approve the file in the analysis "
+                 "(story branch) and re-run, or re-plan the fix without it.")
+        run.status = "halted"
+        run.halt_gate = HG.RELEASE_SCOPE
+        run.halt_detail = "coding changed rejected file(s): " + ", ".join(hit)[:150]
         run.save(self.harness_dir)
         return True
 

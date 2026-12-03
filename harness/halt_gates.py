@@ -58,6 +58,10 @@ CONTRACT_MISSING = "contract_missing"
 # The context phase asked for a repo that could not be used: not in
 # .harness/repo_list.yaml, over the limit, or the clone failed.
 REFERENCE_REPO = "reference_repo"
+# Analysis mode: the bug report names release pull requests, and either one of
+# them could not be read, or the analysis did not list the files its fix
+# changes, so the fix cannot be checked against the release (release_scope.py).
+RELEASE_SCOPE = "release_scope"
 
 # The untouched base code does not build with the repo's test_command, before
 # any AI phase ran (baseline.py). Not the story's fault and not our plumbing:
@@ -75,7 +79,7 @@ HALT_GATES = frozenset({
     CLARIFICATION, FEASIBILITY, WRITE_BOUNDARY, SCOPE, CODE_REVIEW,
     COVERAGE, TEST_BUILD, AC_CONFORMANCE, ARTIFACT_MISSING, ITERATION_CAP,
     PHASE_RUN_CAP, NO_TESTS, MANUAL_CHANGE_REQUIRED, INPUT_GUARD, DEPENDENCIES_MISSING,
-    CONTRACT_MISSING, REFERENCE_REPO, BASELINE_BUILD, SDK_ERROR, CONFIG_ERROR,
+    CONTRACT_MISSING, REFERENCE_REPO, RELEASE_SCOPE, BASELINE_BUILD, SDK_ERROR, CONFIG_ERROR,
     OTHER,
 })
 
@@ -102,6 +106,7 @@ LABELS = {
     DEPENDENCIES_MISSING: "Story has no 'Requires a new or changed contract from' line",
     CONTRACT_MISSING: "Upstream contract not attached (or wrong one attached)",
     REFERENCE_REPO: "Reference repo not listed, over the limit, or not cloned",
+    RELEASE_SCOPE: "Release PRs unreadable, or the fix's files not listed",
     BASELINE_BUILD: "Base branch does not build (before any harness change)",
     SDK_ERROR: "Infrastructure or authentication failure",
     CONFIG_ERROR: "Configuration error",

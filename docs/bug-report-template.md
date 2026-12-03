@@ -19,6 +19,8 @@ Title: <one line — what is wrong>
 
 **Requires a new or changed contract from:** None
 
+**Release PRs:** <#412, #418 — the pull requests of the release this bug was found in, or None>
+
 Environment: <where it was seen: environment, release or branch, date>
 
 Expected behaviour: <what should happen>
@@ -45,6 +47,17 @@ Attachments: <the files in stories/<feature_id>/ and what each shows>
 
 ---
 
+## Release PRs
+
+List the pull requests (in this repository) that make up the release under
+test: `#412`, `412` or a PR URL. The harness reads the files they changed and
+flags, in the analysis, every application file the proposed fix would change
+outside them. Pull requests in other repositories are listed but not checked.
+`None` (or no line) skips the check; the analysis says so.
+
+The token in `COPILOT_GITHUB_TOKEN` must be able to read those pull requests. If
+one cannot be read, the run halts before the model is called.
+
 ## What comes back
 
 A pull request into the story branch with one file,
@@ -52,9 +65,11 @@ A pull request into the story branch with one file,
 root cause with file and line, alternatives ruled out, fix options, impact
 analysis, regression scope and open questions. No code is changed.
 
-Review it, correct it in the pull request, fill its **Lead approval** section
-and merge. Then run the harness again for the same `feature_id` with
-`mode: build` to make the fix. Before that build run, add the acceptance
+Review it, correct it in the pull request, fill its **Lead approval** section,
+set **Approve** or **Reject** for each row of its **Release scope check** table
+(when there is one) and merge. Then run the harness again for the same `feature_id` with
+`mode: build` to make the fix. The build run halts if a release-scope row has
+no decision, and halts if it changes a file you rejected. Before that build run, add the acceptance
 criteria for the fix to the report (the build run's context phase asks for them
 otherwise).
 

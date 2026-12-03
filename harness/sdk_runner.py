@@ -1515,6 +1515,35 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         "quoting what is still missing.\n"
     ) if _asked_block else ""
 
+    from release_scope import prompt_block as _release_scope_prompt
+    _release_scope_block = (_release_scope_prompt(getattr(run, "release_scope", None))
+                            if phase.id == "bug_analysis" else "")
+    # BUILD run after an approved analysis: the merged document is in the story
+    # folder (and attached). Make its decisions binding on the phases that plan
+    # and write the fix.
+    _approved_analysis_block = ""
+    if phase.id in ("context", "prompt_steps", "coding") and \
+            (getattr(run, "mode", None) or "build") == "build":
+        try:
+            import analysis as _AN
+            from config import HarnessConfig as _HCaa
+            _aa_rel = _AN.doc_rel(_HCaa.load(Path(repo_root) / ".harness"), run.feature_id)
+            if (Path(repo_root) / _aa_rel).is_file():
+                _approved_analysis_block = (
+                    f"APPROVED BUG ANALYSIS: {rr}/{_aa_rel} (also attached) was "
+                    f"reviewed and merged by a lead. Treat it as binding: fix the root "
+                    f"cause it names with the fix option its Lead approval section "
+                    f"chose. In its 'Release scope check' table, a file whose reviewer "
+                    f"decision is Reject (or still 'Approve / Reject') must NOT be "
+                    f"created or changed; plan the fix without it, and if that is not "
+                    f"possible, say so as a blocker instead of changing the file. "
+                    f"Where the code differs from the file and line references in the "
+                    f"analysis (it was written against the commit recorded at its "
+                    f"top), follow the code and say what differed.\n"
+                )
+        except Exception:
+            _approved_analysis_block = ""
+
     _repo_instr = f"{rr}/.github/copilot-instructions.md"
     base = {
         "bug_analysis": (
@@ -1552,6 +1581,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"root cause that is wrong costs far more than a question. When nothing "
             f"blocks, write 'None.' there and do not use the marker anywhere.\n"
             f"{_analysis_followup}"
+            f"{_release_scope_block}"
             f"Leave the template's lead approval section unfilled; the reviewer "
             f"fills it. Do not write a commit id or branch name: the harness "
             f"records the analysed source itself.\n"
@@ -1592,6 +1622,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"guess and do NOT use vague language. Do NOT modify any source files. "
             f"{_context_followup}"
             f"{_reference_block}"
+            f"{_approved_analysis_block}"
             f"Write ONLY the single context .md file in {ctx_dir}."
         ),
         "prompt_steps": (
@@ -1602,6 +1633,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"including an 'Impacted Files' section, to this EXACT file (its parent "
             f".harness ALREADY EXISTS, do not mkdir, shell is disallowed): {plan_file}\n"
             f"  STORY: {story}\n"
+            f"{_approved_analysis_block}"
             f"Add an '## External Classes' section to the plan. List each class the "
             f"planned code needs from outside this repo, when this plan is the first "
             f"use of it here or you cannot confirm where it comes from. Leave out the "
@@ -1682,6 +1714,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         ),
         "coding": (
             f"Implement the change described in {plan_file} for:\n  STORY: {story}\n"
+            f"{_approved_analysis_block}"
             f"Edit ONLY application source under {src_main}. Do NOT create or edit any test files.\n"
             f"IF THIS CHANGE NEEDS SOMETHING YOU ARE NOT ALLOWED TO WRITE — a new "
             f"dependency in pom.xml or package.json, a build or plugin configuration change, "
