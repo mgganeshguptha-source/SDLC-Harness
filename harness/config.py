@@ -237,6 +237,12 @@ class HarnessConfig:
     # halts at that phase's gate (e.g. CONTEXT FILE MISSING). Large repos need
     # more time in the read-heavy phases (context, prompt_steps).
     phase_timeout: int = 300
+    # Stall guard (backlog B9, stall_guard.py): a model request open with NO
+    # session event for this many seconds is a hung request; the session is
+    # aborted, files put back and the phase run ONCE more within the same
+    # phase timeout. 0 = off. Must be under half the phase's timeout, else the
+    # guard is off for that phase.
+    stall_timeout: int = 180
     # Per-phase override of phase_timeout, keyed by phase id, e.g. {context: 600}.
     phase_timeouts: dict = field(default_factory=dict)
     # Default model for live runs.
@@ -359,9 +365,15 @@ class HarnessConfig:
     # Legacy switch, kept so existing config files still load. Read only when
     # unverifiable_handling is not set (see above).
     halt_on_inconclusive: bool = True
-    # Max code<->test cycles before giving up and halting for a human.
-    # Guards against infinite loops burning credits.
-    max_validation_retries: int = 3
+    # How many times a RED build or failing tests (the build/test gate after
+    # unit_testing) is sent back for a fix before halting for a person.
+    # Guards against loops burning credits.
+    max_build_test_fix_retries: int = 3
+    # How many times code that does not COMPILE (the compile check right after
+    # coding) is sent back to coding for a fix before halting. These fix runs
+    # are not counted against max_phase_runs (backlog #15): they ask "can it be
+    # made to compile?", max_phase_runs asks "are the gates converging?".
+    max_compile_fix_retries: int = 3
     # --- coverage gate ---
     # If > 0, the harness checks line coverage after tests and fails validation
     # when coverage is below this percent. 0 => coverage gate disabled.
@@ -376,7 +388,7 @@ class HarnessConfig:
     # handles RED tests. Coverage is a test problem => loop to unit_testing.
     coverage_loopback_phase: str = "unit_testing"
     # Max coverage-driven retries before halting for a human (separate budget from
-    # max_validation_retries, which governs red-test loopbacks).
+    # max_build_test_fix_retries, which governs red-test loopbacks).
     max_coverage_retries: int = 2
     # Goal that produces the JaCoCo CSV. report binds to prepare-package, so we
     # explicitly invoke jacoco:report after tests. Scoped to the filter if set.
@@ -704,6 +716,7 @@ class HarnessConfig:
             test_filter=data.get("test_filter", cls.test_filter),
             test_timeout=int(data.get("test_timeout", cls.test_timeout)),
             phase_timeout=int(data.get("phase_timeout", cls.phase_timeout) or cls.phase_timeout),
+            stall_timeout=max(0, int(data.get("stall_timeout", cls.stall_timeout) or 0)),
             phase_timeouts={str(k): int(v) for k, v in (data.get("phase_timeouts") or {}).items()
                             if v is not None},
             model=data.get("model", cls.model),
@@ -723,7 +736,10 @@ class HarnessConfig:
             unverifiable_handling=_unverifiable_handling(data),
             max_unverifiable_test_retries=int(data.get(
                 "max_unverifiable_test_retries", cls.max_unverifiable_test_retries)),
-            max_validation_retries=int(data.get("max_validation_retries", cls.max_validation_retries)),
+            max_build_test_fix_retries=int(data.get("max_build_test_fix_retries",
+                                                    cls.max_build_test_fix_retries)),
+            max_compile_fix_retries=int(data.get("max_compile_fix_retries",
+                                                 cls.max_compile_fix_retries)),
             min_coverage=float(data.get("min_coverage", cls.min_coverage)),
             coverage_scope=data.get("coverage_scope", cls.coverage_scope),
             coverage_loopback_phase=data.get("coverage_loopback_phase", cls.coverage_loopback_phase),

@@ -118,11 +118,15 @@ unit_test:
   # class goes first in the batch, the repair must pass and is reviewed.
   repair_failing: false
 
-# How many loopbacks a RED build (compile error or failing test) gets before
+# How many loopbacks a RED build or failing tests (build/test gate) get before
 # halting for a human. Engine default 3. Each loopback is a full AI phase run,
 # so keep it low. Environment failures (missing library, JVM cannot start,
 # missing coverage report) never loop — they halt at once.
-max_validation_retries: 2
+max_build_test_fix_retries: 2
+# How many times code that does not compile (compile check, right after
+# coding) goes back to coding before halting. Not counted against
+# max_phase_runs.
+max_compile_fix_retries: 2
 
 
 # ----------------------------------------------------------------- write boundary
@@ -205,6 +209,11 @@ review_model: "claude-sonnet-5"
 # "[diag] timed out waiting for a terminal event after Ns". Large repos need more
 # time in the read-heavy phases. phase_timeouts overrides per phase id.
 phase_timeout: 300
+# Stall guard: a model request still open with no event of any kind for this
+# many seconds is treated as hung. The session is aborted, files put back and
+# the phase run once more within the same phase timeout. 0 = off. Must be under
+# half the phase's timeout (otherwise off for that phase).
+stall_timeout: 180
 phase_timeouts:
   context: 600
   prompt_steps: 600

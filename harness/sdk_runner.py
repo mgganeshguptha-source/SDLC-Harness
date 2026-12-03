@@ -98,6 +98,8 @@ def ensure_planned_dirs(repo_root: Path, phase_id: str, allowed, exclude,
     for rel in paths:
         if not rel or rel.startswith("/") or ".." in Path(rel).parts:
             continue
+        if "*" in rel or "<" in rel:
+            continue                      # every-folder path (#26): no folder to make
         target = (root / rel).resolve()
         if root not in target.parents:
             continue
@@ -2227,210 +2229,274 @@ class SdkAgentRunner:
                         run.halt_detail = msg[:300]
                         return AgentResult(errored=True, error_msg=msg)
 
-            async with await client.create_session(
-                on_permission_request=on_permission_request,
-                model=phase_model,
-            ) as session:
-                done = asyncio.Event()
-                last_message = {"text": ""}
-                usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
-                # Per-call cost, summed. Kept SEPARATE from `usage`: the executor
-                # adds every value in `usage` into run.total_tokens, so cost and the
-                # per-model breakdown must travel on their own field.
-                cost_acc = {"premium_cost": 0.0, "premium_seen": False,
-                            "nano_aiu": 0.0, "nano_seen": False}
-                per_model: dict = {}
-                seen_events = {}
-                errors = []
-                # capability attribution: which skills the SDK loaded (definitive)
-                # and which tools it invoked (inferred from tool.execution_start).
-                skills_loaded: list[str] = []
-                tools_invoked: list[str] = []
+            # ---- STALL GUARD (backlog B9) ----
+            # One phase = one phase_timeout. A model request that never returns
+            # (open call + no event for stall_timeout) aborts the session, puts
+            # the files back and runs the phase ONCE more in a fresh session,
+            # with the time that is left. See stall_guard.py.
+            import time as _time
+            import stall_guard as _SG
+            _phase_timeout = 300
+            _stall_cfg = 0
+            try:
+                if _cfg:
+                    _phase_timeout = _cfg.timeout_for_phase(phase.id)
+                    _stall_cfg = getattr(_cfg, "stall_timeout", 0)
+            except Exception:
+                pass
+            _stall = _SG.effective_stall_timeout(_stall_cfg, _phase_timeout)
+            if _stall_cfg and not _stall:
+                self.log(f"  [stall] stall_timeout={_stall_cfg}s is not under half of "
+                         f"'{phase.id}' timeout ({_phase_timeout}s) — stall guard off "
+                         f"for this phase")
+            _deadline = _time.monotonic() + _phase_timeout
+            _snap = (_SG.snapshot(repo_root, [getattr(phase, "required_artifact", None)])
+                     if _stall else None)
+            _prior_usage = None
+            _prior_metrics = None
+            _stalled_final = False
+            for _attempt in (1, 2):
+                _retry_stall = False
+                _sess_kwargs = dict(on_permission_request=on_permission_request,
+                                    model=phase_model)
+                if _stall:
+                    # Streaming makes a working model send events while it thinks
+                    # and writes, so silence means a hung request (stall_guard.py).
+                    _sess_kwargs["streaming"] = True
+                async with await client.create_session(**_sess_kwargs) as session:
+                    done = asyncio.Event()
+                    _live = _SG.Liveness()
+                    last_message = {"text": ""}
+                    usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+                    # Per-call cost, summed. Kept SEPARATE from `usage`: the executor
+                    # adds every value in `usage` into run.total_tokens, so cost and the
+                    # per-model breakdown must travel on their own field.
+                    cost_acc = {"premium_cost": 0.0, "premium_seen": False,
+                                "nano_aiu": 0.0, "nano_seen": False}
+                    per_model: dict = {}
+                    seen_events = {}
+                    errors = []
+                    # capability attribution: which skills the SDK loaded (definitive)
+                    # and which tools it invoked (inferred from tool.execution_start).
+                    skills_loaded: list[str] = []
+                    tools_invoked: list[str] = []
 
-                def on_event(event):
-                    t = event.type.value
-                    # DIAGNOSTIC: count every event type so we can see what the SDK emits in CI
-                    seen_events[t] = seen_events.get(t, 0) + 1
-                    if t == "assistant.message":
+                    def on_event(event):
+                        t = event.type.value
+                        _live.on_event(t)
+                        # DIAGNOSTIC: count every event type so we can see what the SDK emits in CI
+                        # (streamed deltas are counted but not listed one by one)
+                        seen_events[t] = seen_events.get(t, 0) + 1
+                        if t == "assistant.message":
+                            try:
+                                last_message["text"] = event.data.content or ""
+                            except Exception:
+                                pass
+                        elif t == "assistant.usage":
+                            try:
+                                d = event.data
+                                usage["input"] += getattr(d, "input_tokens", 0) or 0
+                                usage["output"] += getattr(d, "output_tokens", 0) or 0
+                                usage["cache_read"] += getattr(d, "cache_read_tokens", 0) or 0
+                                usage["cache_write"] += getattr(d, "cache_write_tokens", 0) or 0
+                                usage["reasoning"] += getattr(d, "reasoning_tokens", 0) or 0
+                            except Exception:
+                                pass
+                            # Per-call cost and the model that ACTUALLY served the call
+                            # (under `auto`, config only knows "auto"). Isolated in its
+                            # own try so a change to these experimental fields can
+                            # never disturb the token counts above.
+                            try:
+                                d = event.data
+                                _c = getattr(d, "cost", None)
+                                if _c is not None:
+                                    cost_acc["premium_cost"] += float(_c)
+                                    cost_acc["premium_seen"] = True
+                                _cu = getattr(d, "copilot_usage", None)
+                                _n = getattr(_cu, "total_nano_aiu", None) if _cu is not None else None
+                                if _n is not None:
+                                    cost_acc["nano_aiu"] += float(_n)
+                                    cost_acc["nano_seen"] = True
+                                _m = str(getattr(d, "model", None) or "unknown")
+                                pm = per_model.setdefault(_m, {
+                                    "requests": 0, "premium_cost": 0.0, "nano_aiu": 0.0,
+                                    "input": 0, "output": 0, "cache_read": 0, "reasoning": 0})
+                                pm["requests"] += 1
+                                pm["premium_cost"] += float(_c or 0)
+                                pm["nano_aiu"] += float(_n or 0)
+                                pm["input"] += getattr(d, "input_tokens", 0) or 0
+                                pm["output"] += getattr(d, "output_tokens", 0) or 0
+                                pm["cache_read"] += getattr(d, "cache_read_tokens", 0) or 0
+                                pm["reasoning"] += getattr(d, "reasoning_tokens", 0) or 0
+                            except Exception:
+                                pass
+                        elif "error" in t.lower():
+                            # capture any error-type event so failures aren't silent
+                            try:
+                                errors.append(f"{t}: {getattr(event.data, 'message', str(event.data))[:300]}")
+                            except Exception:
+                                errors.append(t)
+                        elif t == "session.skills_loaded":
+                            # DEFINITIVE: the skills the SDK actually loaded this session.
+                            try:
+                                for n in _extract_names(event.data, "skills", "loaded", "items"):
+                                    if n not in skills_loaded:
+                                        skills_loaded.append(n)
+                            except Exception:
+                                pass
+                        elif t in ("tool.execution_start", "tool.execution_complete"):
+                            # INFERRED USE: a skill/tool was invoked. Skills surface as
+                            # tool calls, so this is the closest signal to "was used".
+                            # Record on _start (the canonical trigger); _complete is a
+                            # harmless fallback if _start was missed.
+                            try:
+                                for n in _extract_names(event.data, "tools", "tool", "items"):
+                                    if n not in tools_invoked:
+                                        tools_invoked.append(n)
+                            except Exception:
+                                pass
+                        # terminal events: idle OR any completion-style event ends the turn
+                        if t in ("session.idle", "session.completed", "turn.completed", "session.error"):
+                            done.set()
+
+                    session.on(on_event)
+                    if _att_list:
+                        await session.send(full_prompt, attachments=_att_list)
+                    else:
+                        await session.send(full_prompt)
+                    # guard against hanging forever if no terminal event arrives,
+                    # and against a model request that never returns (B9)
+                    _timed_out = False
+                    _outcome = await _SG.wait(done, _live, _deadline, _stall, log=self.log)
+                    if _outcome == "stalled":
+                        _SG.record(run, phase.id)
+                        self.log(f"  ! [stall] a model request did not return: no event "
+                                 f"for {_live.silent_for():.0f}s, {_live.open_calls} "
+                                 f"request(s) open (attempt {_attempt}/2)")
                         try:
-                            last_message["text"] = event.data.content or ""
-                        except Exception:
-                            pass
-                    elif t == "assistant.usage":
-                        try:
-                            d = event.data
-                            usage["input"] += getattr(d, "input_tokens", 0) or 0
-                            usage["output"] += getattr(d, "output_tokens", 0) or 0
-                            usage["cache_read"] += getattr(d, "cache_read_tokens", 0) or 0
-                            usage["cache_write"] += getattr(d, "cache_write_tokens", 0) or 0
-                            usage["reasoning"] += getattr(d, "reasoning_tokens", 0) or 0
-                        except Exception:
-                            pass
-                        # Per-call cost and the model that ACTUALLY served the call
-                        # (under `auto`, config only knows "auto"). Isolated in its
-                        # own try so a change to these experimental fields can
-                        # never disturb the token counts above.
-                        try:
-                            d = event.data
-                            _c = getattr(d, "cost", None)
-                            if _c is not None:
-                                cost_acc["premium_cost"] += float(_c)
-                                cost_acc["premium_seen"] = True
-                            _cu = getattr(d, "copilot_usage", None)
-                            _n = getattr(_cu, "total_nano_aiu", None) if _cu is not None else None
-                            if _n is not None:
-                                cost_acc["nano_aiu"] += float(_n)
-                                cost_acc["nano_seen"] = True
-                            _m = str(getattr(d, "model", None) or "unknown")
-                            pm = per_model.setdefault(_m, {
-                                "requests": 0, "premium_cost": 0.0, "nano_aiu": 0.0,
-                                "input": 0, "output": 0, "cache_read": 0, "reasoning": 0})
-                            pm["requests"] += 1
-                            pm["premium_cost"] += float(_c or 0)
-                            pm["nano_aiu"] += float(_n or 0)
-                            pm["input"] += getattr(d, "input_tokens", 0) or 0
-                            pm["output"] += getattr(d, "output_tokens", 0) or 0
-                            pm["cache_read"] += getattr(d, "cache_read_tokens", 0) or 0
-                            pm["reasoning"] += getattr(d, "reasoning_tokens", 0) or 0
-                        except Exception:
-                            pass
-                    elif "error" in t.lower():
-                        # capture any error-type event so failures aren't silent
-                        try:
-                            errors.append(f"{t}: {getattr(event.data, 'message', str(event.data))[:300]}")
-                        except Exception:
-                            errors.append(t)
-                    elif t == "session.skills_loaded":
-                        # DEFINITIVE: the skills the SDK actually loaded this session.
-                        try:
-                            for n in _extract_names(event.data, "skills", "loaded", "items"):
-                                if n not in skills_loaded:
-                                    skills_loaded.append(n)
-                        except Exception:
-                            pass
-                    elif t in ("tool.execution_start", "tool.execution_complete"):
-                        # INFERRED USE: a skill/tool was invoked. Skills surface as
-                        # tool calls, so this is the closest signal to "was used".
-                        # Record on _start (the canonical trigger); _complete is a
-                        # harmless fallback if _start was missed.
-                        try:
-                            for n in _extract_names(event.data, "tools", "tool", "items"):
-                                if n not in tools_invoked:
-                                    tools_invoked.append(n)
-                        except Exception:
-                            pass
-                    # terminal events: idle OR any completion-style event ends the turn
-                    if t in ("session.idle", "session.completed", "turn.completed", "session.error"):
-                        done.set()
+                            await session.abort()
+                        except Exception as _ab:
+                            self.log(f"  [stall] abort failed ({type(_ab).__name__}) — "
+                                     f"the session is closed anyway")
+                        if _attempt == 1 and _SG.can_retry(_deadline, _phase_timeout):
+                            self.log(f"  [stall] retrying phase '{phase.id}' once in a "
+                                     f"fresh session ({_deadline - _time.monotonic():.0f}s "
+                                     f"of the {_phase_timeout}s phase timeout left; not "
+                                     f"counted against max_phase_runs)")
+                            _retry_stall = True
+                        else:
+                            _timed_out = True
+                            _stalled_final = True
+                            self.log(f"  [stall] no retry: "
+                                     + ("the retry stalled too" if _attempt == 2 else
+                                        "less than a third of the phase timeout is left"))
+                    elif _outcome == "timeout":
+                        _timed_out = True
+                        self.log(f"  [diag] timed out waiting for a terminal event after "
+                                 f"{_phase_timeout}s - phase '{phase.id}' was cut off. If it "
+                                 f"was still working, raise phase_timeouts.{phase.id} "
+                                 f"(or phase_timeout) in .harness/config.yaml.")
 
-                session.on(on_event)
-                if _att_list:
-                    await session.send(full_prompt, attachments=_att_list)
-                else:
-                    await session.send(full_prompt)
-                # guard against hanging forever if no terminal event arrives
-                _phase_timeout = 300
-                try:
-                    if _cfg:
-                        _phase_timeout = _cfg.timeout_for_phase(phase.id)
-                except Exception:
-                    pass
-                _timed_out = False
-                try:
-                    await asyncio.wait_for(done.wait(), timeout=_phase_timeout)
-                except asyncio.TimeoutError:
-                    _timed_out = True
-                    self.log(f"  [diag] timed out waiting for a terminal event after "
-                             f"{_phase_timeout}s - phase '{phase.id}' was cut off. If it "
-                             f"was still working, raise phase_timeouts.{phase.id} "
-                             f"(or phase_timeout) in .harness/config.yaml.")
+                    # ---- SDK-REPORTED COST for this session (= this phase attempt) ----
+                    # Must run INSIDE the session context: the session is gone once the
+                    # `async with` exits. getMetrics first; the per-call event sum if it
+                    # is unavailable. Never raises.
+                    try:
+                        _res = await session.rpc.usage.get_metrics(timeout=30)
+                        usage_metrics = _usage_metrics_from_session(_res)
+                    except Exception as _e:
+                        usage_metrics = _usage_metrics_from_events(cost_acc, per_model)
+                        self.log(f"  [cost] session metrics unavailable "
+                                 f"({type(_e).__name__}); using the per-call event sum")
+                    # Keep the event sum alongside as a cross-check on getMetrics.
+                    usage_metrics["event_premium_cost"] = (
+                        cost_acc["premium_cost"] if cost_acc["premium_seen"] else None)
+                    usage_metrics["event_nano_aiu"] = (
+                        cost_acc["nano_aiu"] if cost_acc["nano_seen"] else None)
+                    self.log(_format_cost_line(phase.id, usage_metrics))
+                    self._last_usage_metrics = usage_metrics
 
-                # ---- SDK-REPORTED COST for this session (= this phase attempt) ----
-                # Must run INSIDE the session context: the session is gone once the
-                # `async with` exits. getMetrics first; the per-call event sum if it
-                # is unavailable. Never raises.
-                try:
-                    _res = await session.rpc.usage.get_metrics(timeout=30)
-                    usage_metrics = _usage_metrics_from_session(_res)
-                except Exception as _e:
-                    usage_metrics = _usage_metrics_from_events(cost_acc, per_model)
-                    self.log(f"  [cost] session metrics unavailable "
-                             f"({type(_e).__name__}); using the per-call event sum")
-                # Keep the event sum alongside as a cross-check on getMetrics.
-                usage_metrics["event_premium_cost"] = (
-                    cost_acc["premium_cost"] if cost_acc["premium_seen"] else None)
-                usage_metrics["event_nano_aiu"] = (
-                    cost_acc["nano_aiu"] if cost_acc["nano_seen"] else None)
-                self.log(_format_cost_line(phase.id, usage_metrics))
-                self._last_usage_metrics = usage_metrics
+                    # DIAGNOSTICS — what did the SDK actually emit?
+                    self.log(f"  [diag] events seen: {seen_events}")
+                    if errors:
+                        for e in errors:
+                            self.log(f"  [diag] ERROR EVENT: {e}")
 
-                # DIAGNOSTICS — what did the SDK actually emit?
-                self.log(f"  [diag] events seen: {seen_events}")
-                if errors:
-                    for e in errors:
-                        self.log(f"  [diag] ERROR EVENT: {e}")
+                    if _retry_stall:
+                        # Keep the stalled attempt's cost; put the files back; go again.
+                        _prior_metrics = _SG.merge_usage(_prior_metrics, usage_metrics)
+                        _prior_usage = _SG.merge_usage(_prior_usage, usage)
+                        _SG.restore(repo_root, _snap, log=self.log)
+                        continue
 
-                # CAPABILITY ATTRIBUTION — what loaded vs what was invoked.
-                # 'configured' is what config.phase_skills SAID should load this
-                # phase; 'loaded' is what the SDK reported loading; 'invoked' is
-                # what was actually called. loaded != invoked (loaded only means
-                # available to the model).
-                try:
-                    from config import HarnessConfig as _HC2
-                    _cfg2 = _HC2.load(repo_root / ".harness")
-                    _configured = list(_cfg2.skills_for_phase(phase.id)) if _cfg2 else []
-                except Exception:
-                    _configured = []
-                self.log(f"  [skills] phase '{phase.id}': "
-                         f"configured={_configured or '(none)'} | "
-                         f"loaded={skills_loaded or '(none reported)'} | "
-                         f"invoked={tools_invoked or '(none reported)'}")
+                    # CAPABILITY ATTRIBUTION — what loaded vs what was invoked.
+                    # 'configured' is what config.phase_skills SAID should load this
+                    # phase; 'loaded' is what the SDK reported loading; 'invoked' is
+                    # what was actually called. loaded != invoked (loaded only means
+                    # available to the model).
+                    try:
+                        from config import HarnessConfig as _HC2
+                        _cfg2 = _HC2.load(repo_root / ".harness")
+                        _configured = list(_cfg2.skills_for_phase(phase.id)) if _cfg2 else []
+                    except Exception:
+                        _configured = []
+                    self.log(f"  [skills] phase '{phase.id}': "
+                             f"configured={_configured or '(none)'} | "
+                             f"loaded={skills_loaded or '(none reported)'} | "
+                             f"invoked={tools_invoked or '(none reported)'}")
 
-                if last_message["text"]:
-                    self.log("  [agent] " + last_message["text"][:500])
+                    if last_message["text"]:
+                        self.log("  [agent] " + last_message["text"][:500])
 
-                # ---- ARTIFACT FALLBACK (push-mode reviewers/validators) ----
-                # In push mode the reviewer has everything inline and often emits
-                # the verdict as its CHAT MESSAGE without ever calling the write
-                # tool — so .harness/review.md is missing even though the review
-                # actually ran and PASSED. Rather than halt on ARTIFACT_MISSING or
-                # loop until the retry cap, capture the verdict from the message
-                # and write the artifact ourselves. Only do this when: the phase
-                # declares a required_artifact, that file does NOT already exist
-                # from this attempt (the model's own write wins if present), and
-                # the message actually carries a VERDICT line.
-                try:
-                    req_art = getattr(phase, "required_artifact", None)
-                    msg_text = last_message.get("text") or ""
-                    if req_art and msg_text:
-                        art_path = repo_root / req_art
-                        already_written = art_path in [
-                            (repo_root / p) if not Path(p).is_absolute() else Path(p)
-                            for p in attempted_writes
-                        ] or art_path.exists()
-                        has_verdict = re.search(r"^\s*\**VERDICT:\s*\w",
-                                                msg_text, re.MULTILINE) is not None
-                        if has_verdict and not art_path.exists():
-                            art_path.parent.mkdir(parents=True, exist_ok=True)
-                            art_path.write_text(msg_text.strip() + "\n",
-                                                encoding="utf-8")
-                            self.log(f"  [artifact-fallback] {req_art} was not "
-                                     f"written by the agent; captured the VERDICT "
-                                     f"from the agent message and wrote it "
-                                     f"({len(msg_text)} chars).")
-                except Exception as _e:
-                    self.log(f"  [artifact-fallback] skipped ({type(_e).__name__}: {_e})")
+                    # ---- ARTIFACT FALLBACK (push-mode reviewers/validators) ----
+                    # In push mode the reviewer has everything inline and often emits
+                    # the verdict as its CHAT MESSAGE without ever calling the write
+                    # tool — so .harness/review.md is missing even though the review
+                    # actually ran and PASSED. Rather than halt on ARTIFACT_MISSING or
+                    # loop until the retry cap, capture the verdict from the message
+                    # and write the artifact ourselves. Only do this when: the phase
+                    # declares a required_artifact, that file does NOT already exist
+                    # from this attempt (the model's own write wins if present), and
+                    # the message actually carries a VERDICT line.
+                    try:
+                        req_art = getattr(phase, "required_artifact", None)
+                        msg_text = last_message.get("text") or ""
+                        if req_art and msg_text:
+                            art_path = repo_root / req_art
+                            already_written = art_path in [
+                                (repo_root / p) if not Path(p).is_absolute() else Path(p)
+                                for p in attempted_writes
+                            ] or art_path.exists()
+                            has_verdict = re.search(r"^\s*\**VERDICT:\s*\w",
+                                                    msg_text, re.MULTILINE) is not None
+                            if has_verdict and not art_path.exists():
+                                art_path.parent.mkdir(parents=True, exist_ok=True)
+                                art_path.write_text(msg_text.strip() + "\n",
+                                                    encoding="utf-8")
+                                self.log(f"  [artifact-fallback] {req_art} was not "
+                                         f"written by the agent; captured the VERDICT "
+                                         f"from the agent message and wrote it "
+                                         f"({len(msg_text)} chars).")
+                    except Exception as _e:
+                        self.log(f"  [artifact-fallback] skipped ({type(_e).__name__}: {_e})")
 
-                # report token usage for this phase
-                total = usage["input"] + usage["output"]
-                if total > 0:
-                    self.log(f"  [tokens] phase '{phase.id}': "
-                             f"in={usage['input']} out={usage['output']} "
-                             f"cache_r={usage['cache_read']} reasoning={usage['reasoning']}")
-                # stash on the result so the orchestrator can aggregate
-                self._last_usage = usage
-                self._last_skills = skills_loaded
-                self._last_tools = tools_invoked
+                    # report token usage for this phase
+                    total = usage["input"] + usage["output"]
+                    if total > 0:
+                        self.log(f"  [tokens] phase '{phase.id}': "
+                                 f"in={usage['input']} out={usage['output']} "
+                                 f"cache_r={usage['cache_read']} reasoning={usage['reasoning']}")
+                    # stash on the result so the orchestrator can aggregate
+                    self._last_usage = usage
+                    self._last_skills = skills_loaded
+                    self._last_tools = tools_invoked
+                if not _retry_stall:
+                    break
+            if _prior_metrics is not None:
+                self._last_usage_metrics = _SG.merge_usage(
+                    _prior_metrics, getattr(self, "_last_usage_metrics", {}) or {})
+                self._last_usage = _SG.merge_usage(
+                    _prior_usage, getattr(self, "_last_usage", {}) or {})
 
         # ---- FATAL SESSION ERROR ----
         # A session that ended on `session.error` without the model producing a
@@ -2450,15 +2516,21 @@ class SdkAgentRunner:
         # was reported exit 0 and auto-approved). Halt as SDK_ERROR, like a
         # quota cut-off, so a resume re-runs this phase.
         try:
-            if _timed_out:
+            if _timed_out and _stalled_final:
+                _msg = (f"phase '{phase.id}' model stalled - a model request did not "
+                        f"return (retried once). This is the service, not the work: "
+                        f"resume to re-run the phase; a longer timeout does not help")
+            if _timed_out and not _stalled_final:
                 _msg = (f"phase '{phase.id}' timed out after {_phase_timeout}s before "
                         f"it finished - its output is incomplete. Raise "
                         f"phase_timeouts.{phase.id} (or phase_timeout) in "
                         f".harness/config.yaml on the base branch, then resume")
+            if _timed_out:
                 self.log(f"  ! {_msg}; reporting as SDK_ERROR so a resume re-runs "
                          f"this phase")
                 try:
-                    run.halt_detail = f"timeout: {_msg}"[:300]
+                    run.halt_detail = (f"stall: {_msg}" if _stalled_final
+                                       else f"timeout: {_msg}")[:300]
                 except Exception:
                     pass
                 return AgentResult(errored=True, error_msg=_msg,

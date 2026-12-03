@@ -129,7 +129,7 @@ def test_compile_error_goes_back_to_coding_before_review(repo, tmp_path):
 
 
 def test_compile_error_halts_when_the_budget_is_used_up(repo, tmp_path):
-    _compile_setup(repo, tmp_path, "error", "max_validation_retries: 1\n")
+    _compile_setup(repo, tmp_path, "error", "max_compile_fix_retries: 1\n")
     sm, run = _after_coding(repo)
     run = sm.step(run)                       # attempt 1: sent back
     assert run.status == "running"

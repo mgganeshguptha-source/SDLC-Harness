@@ -46,6 +46,10 @@ PLACEHOLDER PATHS (third check, same point in the run)
 A planned file such as webservice/<MPA-totals-SOAP-interface>.java is not a file
 coding can create. It means the planner lacked a name it needed, so the run halts
 here, whatever the External Classes table says (OP018-6434, 2026-11-04).
+Exception (backlog #26, OP014-22228): a placeholder that stands for one folder
+and matches existing files — properties/<env>/services.properties — means "this
+file in every such folder". It is read as * and accepted, and the scope check
+treats it as * too. Only a placeholder that matches nothing halts.
 
 INTERFACE (consumed by state_machine.py)
     check_plan(repo_root, plan_file, target_module, log=print) -> PlanCheckResult
@@ -562,16 +566,39 @@ def external_declaration(flagged: List[ExternalClass], repo_root, target_module,
 _PLACEHOLDER = re.compile(r"<[^<>/]+>")
 
 
-def check_placeholders(plan_file, log=print) -> List[str]:
-    """Impacted Files paths that still contain a <placeholder>."""
-    from execution_record import _approved_paths_from_plan
+def check_placeholders(plan_file, log=print, repo_root=None,
+                       target_module: str = "") -> List[str]:
+    """Impacted Files paths that still contain a <placeholder> and match no
+    existing file.
+
+    A placeholder that stands for one folder segment and matches existing files
+    is the planner's way of saying "this file in every such folder"
+    (properties/<env>/services.properties, OP014-22228): it is read as * and
+    accepted (backlog #26). One that matches nothing — a name the planner did
+    not have (webservice/<MPA-totals-SOAP-interface>.java, OP018-6434) — halts.
+    Without repo_root every placeholder halts, as before."""
+    from execution_record import _approved_paths_from_plan, wildcard_matches
     try:
         plan_text = Path(plan_file).read_text(encoding="utf-8")
     except Exception as e:
         log(f"  [harness] placeholder check: cannot read {plan_file} ({e})")
         return []
-    return sorted(p for p in _approved_paths_from_plan(plan_text)
-                  if _PLACEHOLDER.search(p))
+    halt = []
+    prefix = (target_module or "").strip("/")
+    for p in sorted(_approved_paths_from_plan(plan_text)):
+        if not _PLACEHOLDER.search(p):
+            continue
+        hits = []
+        if repo_root is not None:
+            hits = wildcard_matches(repo_root, p)
+            if not hits and prefix and not p.startswith(prefix + "/"):
+                hits = wildcard_matches(repo_root, f"{prefix}/{p}")
+        if hits:
+            log(f"  [harness] plan path {p} read as every matching folder: "
+                f"{len(hits)} file(s), e.g. {hits[0]}")
+        else:
+            halt.append(p)
+    return halt
 
 
 def placeholder_message(paths: List[str], plan_file) -> str:
@@ -580,6 +607,9 @@ def placeholder_message(paths: List[str], plan_file) -> str:
              "  coding phase cannot follow it. This usually means the story or its",
              "  attachments leave out something the plan needs, such as a contract,",
              "  an operation or a class name.",
+             "",
+             "  (A placeholder for one folder, like properties/<env>/x.properties,",
+             "  is accepted when it matches existing files. These match none.)",
              "",
              "  Placeholder path(s):"]
     lines += [f"    - {p}" for p in paths]
