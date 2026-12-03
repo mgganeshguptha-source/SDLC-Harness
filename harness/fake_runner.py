@@ -59,7 +59,10 @@ class FakeAgentRunner:
             f.write_text(f"# Bug analysis — {run.feature_id}\n\n## Root cause\n"
                          "(fake) Owner.getFullName() drops the last name — "
                          "src/main/java/.../Owner.java:42\n\n"
-                         "## Open questions and assumptions\nNone.\n", encoding="utf-8")
+                         "## Open questions and assumptions\nNone.\n\n"
+                         "## Suggested code fix\n(fake) join first and last name.\n\n"
+                         "## Acceptance criteria\n- AC-1: (fake) fullName holds both "
+                         "names.\n", encoding="utf-8")
             writes.append(".harness/bug-analysis.md")
 
         elif phase.id == "raise_pr":

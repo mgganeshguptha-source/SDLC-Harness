@@ -1515,6 +1515,30 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         "quoting what is still missing.\n"
     ) if _asked_block else ""
 
+    from release_scope import prompt_block as _release_scope_prompt
+    _release_scope_block = (_release_scope_prompt(getattr(run, "release_scope", None))
+                            if phase.id == "bug_analysis" else "")
+    # BUILD run after an approved analysis: the merged document is in the story
+    # folder (and attached). Make its decisions binding on the phases that plan
+    # and write the fix.
+    _approved_analysis_block = ""
+    if phase.id in ("context", "prompt_steps", "coding") and \
+            (getattr(run, "mode", None) or "build") == "build" and \
+            (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+        _approved_analysis_block = (
+            f"THIS STORY IS AN APPROVED BUG ANALYSIS ({run.story_path}), reviewed "
+            f"and merged by a lead. Build the fix it describes: its 'Suggested "
+            f"code fix' section is the change to make, and its 'Acceptance "
+            f"criteria' section holds the acceptance criteria — use them as the "
+            f"story's acceptance criteria, as written. In its 'Release scope "
+            f"check' table, a file whose reviewer decision is Reject (or still "
+            f"'Approve / Reject') must NOT be created or changed; plan the fix "
+            f"without it, and if that is not possible, say so as a blocker instead "
+            f"of changing the file. Where the code differs from the analysis's file "
+            f"and line references (it was written against the commit recorded at "
+            f"its top), follow the code and say what differed.\n"
+        )
+
     _repo_instr = f"{rr}/.github/copilot-instructions.md"
     base = {
         "bug_analysis": (
@@ -1552,6 +1576,15 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"root cause that is wrong costs far more than a question. When nothing "
             f"blocks, write 'None.' there and do not use the marker anywhere.\n"
             f"{_analysis_followup}"
+            f"THIS DOCUMENT BECOMES THE STORY of the later build run that makes the "
+            f"fix, after a person reviews it. Fill the template's 'Suggested code "
+            f"fix' section (the change for the recommended option, file by file, "
+            f"with short before/after code where it helps) and its 'Acceptance "
+            f"criteria' section (one '- AC-n:' line per observable, testable "
+            f"result; AC-1 is the bug itself no longer happening; then one per "
+            f"regression item that must hold). Do not leave template text in "
+            f"either section; the harness does not publish a document without them.\n"
+            f"{_release_scope_block}"
             f"Leave the template's lead approval section unfilled; the reviewer "
             f"fills it. Do not write a commit id or branch name: the harness "
             f"records the analysed source itself.\n"
@@ -1592,6 +1625,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"guess and do NOT use vague language. Do NOT modify any source files. "
             f"{_context_followup}"
             f"{_reference_block}"
+            f"{_approved_analysis_block}"
             f"Write ONLY the single context .md file in {ctx_dir}."
         ),
         "prompt_steps": (
@@ -1602,6 +1636,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"including an 'Impacted Files' section, to this EXACT file (its parent "
             f".harness ALREADY EXISTS, do not mkdir, shell is disallowed): {plan_file}\n"
             f"  STORY: {story}\n"
+            f"{_approved_analysis_block}"
             f"Add an '## External Classes' section to the plan. List each class the "
             f"planned code needs from outside this repo, when this plan is the first "
             f"use of it here or you cannot confirm where it comes from. Leave out the "
@@ -1682,6 +1717,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         ),
         "coding": (
             f"Implement the change described in {plan_file} for:\n  STORY: {story}\n"
+            f"{_approved_analysis_block}"
             f"Edit ONLY application source under {src_main}. Do NOT create or edit any test files.\n"
             f"IF THIS CHANGE NEEDS SOMETHING YOU ARE NOT ALLOWED TO WRITE — a new "
             f"dependency in pom.xml or package.json, a build or plugin configuration change, "

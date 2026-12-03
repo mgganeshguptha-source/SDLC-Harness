@@ -76,7 +76,9 @@ from pathlib import Path
 # (unit-test runs).
 # v12: model_stalls (model requests that never returned, stall_guard.py) and
 # compile_fix_runs (compile-fix runs of coding, not counted in max_phase_runs).
-SCHEMA_VERSION = 12
+# v13: release_scope_status / release_scope_prs / release_scope_flagged
+# (analysis mode, release_scope.py) and the release_scope halt gate.
+SCHEMA_VERSION = 13
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -301,6 +303,12 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         rec.update(_ft_fields(run))
     except Exception:
         pass
+    if (getattr(run, "mode", None) or "") == "analysis":
+        try:
+            from release_scope import metrics_fields as _rs_fields
+            rec.update(_rs_fields(run))
+        except Exception:
+            pass
 
     _add_context_metrics(rec, repo_root, cfg, log)
     _add_validation_metrics(rec, repo_root, log)

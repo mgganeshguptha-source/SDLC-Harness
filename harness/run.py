@@ -94,7 +94,7 @@ def cmd_init(args):
         from config import HarnessConfig
         from story_source import FileStorySource, resolve_story_file
         cfg = HarnessConfig.load(hd)
-        path, per_story = resolve_story_file(repo, args.feature, cfg.story_file)
+        path, per_story = resolve_story_file(repo, args.feature, cfg.story_file, mode)
         story = FileStorySource(path).get_story()
         rel = path.relative_to(repo) if path.is_relative_to(repo) else path
         story_rel = str(rel).replace("\\", "/")

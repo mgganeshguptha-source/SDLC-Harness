@@ -79,17 +79,34 @@ What the harness does after the phase, in code (`analysis.py`):
    branch and re-run with `resume: true`.
 2. **Stamp.** Records the commit, branch and bug-report hash the analysis read,
    at the top of the document. The model is not asked for these.
-3. **Publish.** Copies the document to
-   `stories/<feature_id>/<feature_id>-bug-analysis.md` and writes the PR body with
-   the reviewer's checklist.
-4. **Pull request.** The workflow opens a PR from
+3. **Publish.** The document must have a *Suggested code fix* and *Acceptance
+   criteria* (it halts otherwise). The harness copies the bug report's contract
+   line into it, writes it to `stories/<feature_id>/<feature_id>-analysis.md`
+   and writes the PR body with the reviewer's checklist.
+4. **Release scope** (`release_scope.py`). When the bug report has a
+   `**Release PRs:** #412, #418` line, the harness fetches the files those pull
+   requests changed (before the model runs; an unreadable PR halts) and compares
+   them with the document's *Files the recommended option changes* table. Every
+   application file outside the release is listed in a **Release scope check**
+   section under the stamp, with a reviewer decision (`Approve / Reject`) per
+   file, and in the PR checklist. Test files are listed, not flagged. A missing
+   file list halts (`release_scope`). With no line, or `None`, the check is not
+   run and the document says so.
+5. **Pull request.** The workflow opens a PR from
    `harness/<feature>/analysis-<actor>-<date>-<run_id>` carrying exactly that file.
 
-A lead reviews the document in the PR, corrects it and merges it into the story
-branch. The fix is a **separate build run** of the same `feature_id`
-(`mode: build`): the document sits in the story folder, so it reaches the
-context, design, planning, coding, review and validation phases as a story
-attachment, alongside the code as it is at that time.
+A lead reviews the document in the PR, edits the fix and acceptance criteria
+where needed, and merges it into the story branch. The fix is a **separate build
+run** of the same `feature_id` (`mode: build`): it reads
+`<feature_id>-analysis.md` **as its story** (build mode looks for it before
+`<feature_id>-story.md` and `<feature_id>.md`; analysis and unit-test runs never
+read it, and it is never sent as an attachment). The bug report is left as the
+developer wrote it. The context, planning and coding prompts are told to make
+the suggested fix, use its acceptance criteria and respect its release-scope
+decisions. Deterministic checks back that up: the build run halts before
+`context` when a criterion still holds template text, the fix or criteria
+section is missing, or a flagged file has no decision; and after `coding` when
+the run changed a file the reviewer rejected or left undecided.
 
 Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory
@@ -98,9 +115,10 @@ contract line and `.harness/repo_list.yaml` apply as in build mode.
 **Not built yet** (next steps): engine-side evidence collection (callers of the
 code a fix touches) and the evidence gates that rest on it; reading other
 repositories; a check in the build run that the code the analysis cites has not
-changed since, and that the fix stays inside the approved scope. Until then the
-build run treats the document as input, not as a binding constraint. Do not use
-analysis mode on real client bugs before those controls exist.
+changed since; a check that the build run's changed files stay inside the
+release plus the approved files (today only rejected or undecided flagged files
+are blocked, and files the analysis never listed are not). Do not use analysis
+mode on real client bugs before those controls exist.
 
 ## Unit-test mode (tests for existing code)
 
@@ -402,6 +420,7 @@ Flat package under `harness/`.
 | `failing_tests.py` | Tests that already fail on the base branch: which belong to the batch, the triage file, the guard that puts back edits to them (unit-test mode) or marks them in the PR (build mode), the opt-in repair of `STALE` ones, and the reviewer's before/after view |
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
+| `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase asks for it, read-only, for that phase only |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |

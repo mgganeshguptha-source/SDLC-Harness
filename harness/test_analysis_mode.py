@@ -34,7 +34,10 @@ CLEAN_DOC = ("# Bug analysis — PC-9\n\n"
              "## 1. Symptom\nfullName omits the last name.\n\n"
              "## 5. Root cause\nOwner.getFullName() returns firstName only — "
              "src/main/java/Owner.java:42\n\n"
-             "## 11. Open questions and assumptions\nNone.\n")
+             "## 11. Open questions and assumptions\nNone.\n\n"
+             "## 12. Suggested code fix\nOwner.getFullName(): return first and last name.\n\n"
+             "## 13. Acceptance criteria\n- AC-1: GET /owners/1 returns fullName 'George Franklin'.\n\n"
+             )
 
 OPEN_DOC = ("# Bug analysis — PC-9\n\n"
             "## 5. Root cause\nNot established.\n\n"
@@ -143,7 +146,7 @@ def test_analysis_phase_may_write_only_the_document():
         for denied in ("src/main/java/Owner.java", "src/test/java/OwnerTest.java",
                        "src/app/owner.component.ts", "pom.xml", "package.json",
                        "docs/x.md", "stories/PC-9/PC-9.md",
-                       "stories/PC-9/PC-9-bug-analysis.md",
+                       "stories/PC-9/PC-9-analysis.md",
                        ".github/copilot-instructions.md", ".harness/config.yaml",
                        ".harness/prompt-steps.md"):
             assert not ok(denied), denied
@@ -166,7 +169,7 @@ def test_clean_analysis_is_published_and_the_run_ends():
         assert run.status == "done", (run.status, run.halt_detail)
         assert ex.calls == ["bug_analysis"]          # no build phase ever ran
         assert run.completed_phases == ["bug_analysis"]
-        assert run.analysis_doc == "stories/PC-9/PC-9-bug-analysis.md"
+        assert run.analysis_doc == "stories/PC-9/PC-9-analysis.md"
         published = (repo / run.analysis_doc).read_text(encoding="utf-8")
         assert published.startswith("# Bug analysis — PC-9\n")
         assert AN.STAMP_BEGIN in published and "Commit:" in published
@@ -180,8 +183,8 @@ def test_clean_analysis_is_published_and_the_run_ends():
 
 def test_published_path_follows_attachments_dir():
     cfg = HarnessConfig(attachments_dir="work/{feature_id}/inputs")
-    assert AN.doc_rel(cfg, "OP018-1") == "work/OP018-1/inputs/OP018-1-bug-analysis.md"
-    assert AN.doc_rel(HarnessConfig(), "PC-9") == "stories/PC-9/PC-9-bug-analysis.md"
+    assert AN.doc_rel(cfg, "OP018-1") == "work/OP018-1/inputs/OP018-1-analysis.md"
+    assert AN.doc_rel(HarnessConfig(), "PC-9") == "stories/PC-9/PC-9-analysis.md"
 
 
 def test_stamp_is_replaced_not_duplicated():
@@ -392,7 +395,7 @@ def test_fake_runner_end_to_end():
         sm = StateMachine(ex, hd, repo_root=repo, log=lambda *a: None)
         run = _drive(sm, _run())
         assert run.status == "done", (run.status, run.halt_gate, run.halt_detail)
-        assert (repo / "stories" / "PC-9" / "PC-9-bug-analysis.md").is_file()
+        assert (repo / "stories" / "PC-9" / "PC-9-analysis.md").is_file()
 
 
 def test_fake_runner_out_of_bounds_write_is_caught():

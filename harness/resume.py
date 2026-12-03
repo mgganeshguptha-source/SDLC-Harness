@@ -158,7 +158,8 @@ def refresh_story(run: RunState, repo: Path, base_ref: str, story_file: str,
     from story_source import read_story_from_ref, story_hash
     old_hash = run.story_sha256 or story_hash(run.story)
     try:
-        text, path = read_story_from_ref(repo, base_ref, run.feature_id, story_file)
+        text, path = read_story_from_ref(repo, base_ref, run.feature_id, story_file,
+                                         getattr(run, "mode", None) or "build")
     except Exception as e:
         log(f"  [resume] could not read the story from {base_ref} ({e}) — "
             f"keeping the story this run started with")

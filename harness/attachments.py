@@ -300,7 +300,10 @@ def discover(folder: Path) -> list[Path]:
     # The story itself may live in its attachments folder
     # (stories/<id>/<id>.md next to stories/<id>/openapi.yml): it is the story,
     # not an attachment. The folder is named after the feature id.
-    story_names = {f"{folder.name}.md".lower(), f"{folder.name}-story.md".lower()}
+    # <id>-analysis.md (analysis mode's output) is the build run's story, and
+    # never evidence for a later analysis run.
+    story_names = {f"{folder.name}.md".lower(), f"{folder.name}-story.md".lower(),
+                   f"{folder.name}-analysis.md".lower()}
     files = []
     for p in sorted(folder.rglob("*")):
         if not p.is_file():

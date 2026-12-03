@@ -26,6 +26,12 @@ class RunState:
     # review analysis document to (the story folder). The PR step carries
     # exactly this file. None until the analysis gate passes.
     analysis_doc: Optional[str] = None
+    # Analysis mode (release_scope.py): the bug report's Release PRs and the
+    # files they changed, and the fix files found outside them. Keys: status
+    # (not_given | none | resolved), repo, prs [{number, files}], other_repos,
+    # files (repo-relative), flagged (files outside the release). Empty in
+    # build and unit-test runs.
+    release_scope: dict = field(default_factory=dict)
     # Unit-test mode (unit_test_mode.py): what the run is adding tests for and
     # how coverage moved. Keys: requested (the workflow's test_targets text),
     # candidates (count of eligible production files), targets (repo-relative
