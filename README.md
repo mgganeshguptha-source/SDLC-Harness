@@ -140,6 +140,26 @@ release plus the approved files (today only rejected or undecided flagged files
 are blocked, and files the analysis never listed are not). Do not use analysis
 mode on real client bugs before those controls exist.
 
+## Writing repo_list.yaml purposes (repo-purpose workflow)
+
+The analysis and context phases choose which other repos to read from each
+entry's `purpose` in `.harness/repo_list.yaml`, so a vague purpose can make them
+miss the repo that holds a bug's cause. `.github/workflows/repo-purpose.yml`
+(caller sample: `docs/service repo-config/SDLC-Repo-Purpose.yml`) suggests the
+line for up to three repos at a time:
+
+1. Clones each repo read-only (shallow; default branch unless `owner/name@branch`).
+2. Extracts facts from the code with a script (`harness/repo_purpose.py`): APIs it
+   serves, data it owns (Mongo collections, tables), calls it makes (Feign,
+   WebClient, OpenAPI client libraries, SOAP), messaging, identity provider,
+   Angular routes and HTTP calls, the README's opening lines. Configuration key
+   names only — never values.
+3. One Copilot call per repo, tools denied, writes a line of at most 40 words from
+   those facts only. `facts_only: true` skips it (no credits).
+4. Writes a ready-to-paste `repos:` block and the facts behind each line to the job
+   summary and the `repo-purpose` artifact. It commits nothing: check each line
+   against its facts, then paste it in.
+
 ## Unit-test mode (tests for existing code)
 
 `mode: unit-test` adds unit tests to code that has little or no coverage — a
@@ -441,6 +461,7 @@ Flat package under `harness/`.
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
+| `repo_purpose.py` | Repo-purpose workflow: clones up to 3 repos, extracts facts from their code, asks Copilot for one `repo_list.yaml` purpose line each; job summary only |
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase (build) or bug_analysis phase (analysis) asks for it, read-only, for that phase only; limit per run from `reference_repos_max` / `reference_repos_max_analysis` |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |

@@ -1,4 +1,5 @@
-# .harness/repo_list.yaml — other repos the context phase may ask to read.
+# .harness/repo_list.yaml — other repos the context (build) or bug_analysis
+# (analysis) phase may ask to read.
 # Required on every fresh run. Keep it on the story branch, so each release
 # branch can have its own repos and branches.
 #
@@ -8,8 +9,15 @@
 # Git ignores .harness/*, so add this line to .gitignore (or use git add -f):
 #   !.harness/repo_list.yaml
 #
-# Repos are cloned only when context asks for them, at most 3 per run. They are
-# NOT scanned for PII or secrets, so list only repos approved for this use.
+# Repos are cloned only when a phase asks for them: context in build runs (at
+# most reference_repos_max, default 3), bug_analysis in analysis runs (at most
+# reference_repos_max_analysis, default 5). They are NOT scanned for PII or
+# secrets, so list only repos approved for this use.
+#
+# purpose: what the repo owns and calls, in the names used in code (APIs,
+# collections, services). The phases pick repos from this line alone. To draft
+# it from the code, run the SDLC-Repo-Purpose workflow
+# (docs/service repo-config/SDLC-Repo-Purpose.yml).
 default_branch: master
 repos:
   - name: BCBSM/dx_mpa_responsive

@@ -1,0 +1,54 @@
+# =============================================================================
+# .github/workflows/SDLC-Repo-Purpose.yml  — CALLER (copy into a service repo)
+#
+# Suggests the `purpose` line of .harness/repo_list.yaml for up to three repos,
+# from their code. Run it from Actions > SDLC-Repo-Purpose > Run workflow, then
+# copy the yaml block from the run's summary into .harness/repo_list.yaml after
+# checking it against the facts listed under each repo. Nothing is committed.
+#
+# The token in COPILOT_GITHUB_TOKEN must be able to read every repo you name.
+# =============================================================================
+name: SDLC-Repo-Purpose
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_1:
+        description: "Repo to describe: owner/name, or owner/name@branch *"
+        required: true
+        type: string
+      repo_2:
+        description: "Second repo (optional)"
+        required: false
+        default: ""
+        type: string
+      repo_3:
+        description: "Third repo (optional)"
+        required: false
+        default: ""
+        type: string
+      facts_only:
+        description: "Facts only: no Copilot call, no credits"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  copilot-requests: write
+
+jobs:
+  repo-purpose:
+    uses: BCBSM/dx_SDLC-Harness/.github/workflows/repo-purpose.yml@v1
+    with:
+      repo_1: ${{ inputs.repo_1 }}
+      repo_2: ${{ inputs.repo_2 }}
+      repo_3: ${{ inputs.repo_3 }}
+      facts_only: ${{ inputs.facts_only }}
+      model: claude-sonnet-5
+      python-version: "3.13"
+      node-version: "22"
+      engine_repo: BCBSM/dx_SDLC-Harness
+      engine_ref: v1
+    secrets:
+      COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
