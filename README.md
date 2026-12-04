@@ -125,7 +125,11 @@ changes only the repo it runs in: when the document puts the fix in another
 repo, the run halts before `context` and says where to run it (copy the
 document to that repo's `stories/<feature_id>/<feature_id>-analysis.md`). When
 the fix spans repos, run one build per repo in the document's order; each run
-enforces only its own repo's release-scope decisions.
+enforces only its own repo's release-scope decisions, and its prompts tell it to
+make only its own repo's rows of the files table. The build PR's Evidence lists
+any application file the run changed that is neither in the approved analysis for
+this repo nor in the release PRs' files ("Outside the release, not in the
+approved analysis"), for the reviewer; it never stops the run.
 
 Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory
@@ -135,9 +139,8 @@ contract line and `.harness/repo_list.yaml` apply as in build mode.
 code a fix touches) and the evidence gates that rest on it; copying the
 analysis to the other repos a fix spans (done by hand today); a check in the
 build run that the code the analysis cites has not
-changed since; a check that the build run's changed files stay inside the
-release plus the approved files (today only rejected or undecided flagged files
-are blocked, and files the analysis never listed are not). Do not use analysis
+changed since. Files a build run adds outside the analysis and the release are
+flagged in its PR, not blocked. Do not use analysis
 mode on real client bugs before those controls exist.
 
 ## Writing repo_list.yaml purposes (repo-purpose workflow)
