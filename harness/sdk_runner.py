@@ -1534,6 +1534,11 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     if phase.id in ("context", "prompt_steps", "coding") and \
             (getattr(run, "mode", None) or "build") == "build" and \
             (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+        try:
+            from release_scope import this_repository as _this_repo
+            _this_repo_name = _this_repo(Path(repo_root)) or "this repository"
+        except Exception:
+            _this_repo_name = "this repository"
         _approved_analysis_block = (
             f"THIS STORY IS AN APPROVED BUG ANALYSIS ({run.story_path}), reviewed "
             f"and merged by a lead. Build the fix it describes: its 'Suggested "
@@ -1545,7 +1550,14 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"without it, and if that is not possible, say so as a blocker instead "
             f"of changing the file. Where the code differs from the analysis's file "
             f"and line references (it was written against the commit recorded at "
-            f"its top), follow the code and say what differed.\n"
+            f"its top), follow the code and say what differed. "
+            f"THIS RUN IS IN {_this_repo_name}: make only the rows of its 'Files the "
+            f"recommended option changes' table whose Repository is this repo (or "
+            f"'this repo' when it was analysed here). Rows for other repositories "
+            f"are made by their own build runs: do not plan them, do not read them "
+            f"as blockers, and do not change this repo to stand in for them. If "
+            f"this repo's part cannot work until another repo's part is merged, "
+            f"say so in the plan.\n"
         )
 
     _repo_instr = f"{rr}/.github/copilot-instructions.md"

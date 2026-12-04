@@ -598,6 +598,130 @@ def test_analysis_prompt_offers_other_repos_with_its_limit():
         assert "REFERENCE REPOS" in p and "<repo>:<path>:<line>" in p
 
 
+# ------------------------- the build run: own repo only, extra files flagged
+def test_release_prs_are_recorded_for_the_build_run():
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    prs = RS.release_prs(pub)
+    assert {(p["repo"], p["number"]) for p in prs} == {
+        ("acme/member-portal", 412), ("acme/member-portal", 418), ("other-org/mobile-app", 7)}
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_NONE)
+    assert RS.release_prs((repo / run.analysis_doc).read_text(encoding="utf-8")) == []
+    assert RS.release_prs(_doc(FILES_TABLE)) is None            # older document
+
+
+def _published(story=STORY_PRS):
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), story)
+    return (repo / run.analysis_doc).read_text(encoding="utf-8")
+
+
+def test_build_scope_and_extra_files():
+    pub = _published()
+    os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            bs = RS.build_scope(Path(d), pub, fetch=_fake_fetch)
+    finally:
+        os.environ.pop("GITHUB_REPOSITORY", None)
+    assert bs["status"] == RS.RESOLVED and bs["mode"] == "build"
+    assert bs["prs"] == ["#412", "#418"]                       # this repo's PRs only
+    assert "src/main/java/owner/OwnerController.java" in bs["files"]
+    assert "src/app/owner.service.ts" not in bs["files"]
+    assert bs["analysis_files"] == ["src/main/java/owner/Owner.java",
+                                    "src/main/java/util/NameFormatter.java",
+                                    "src/test/java/owner/OwnerTest.java"]
+    changed = ["src/main/java/owner/Owner.java",              # in the analysis
+               "src/main/java/owner/OwnerController.java",    # inside the release
+               "src/main/java/owner/OwnerMapper.java",        # neither: flagged
+               "src/test/java/owner/OwnerMapperTest.java"]    # test: not flagged
+    ist = lambda f: "/test/" in f                              # noqa: E731
+    assert RS.extra_files(changed, bs, ist) == ["src/main/java/owner/OwnerMapper.java"]
+    lines = "\n".join(RS.evidence_lines(changed, bs, ist))
+    assert "Outside the release, not in the approved analysis (1)" in lines
+    assert "`src/main/java/owner/OwnerMapper.java`" in lines and "#412, #418" in lines
+    ok = "\n".join(RS.evidence_lines(changed[:2], bs, ist))
+    assert "every application file this run changed is in the approved analysis" in ok
+
+
+def test_build_scope_without_release_or_unreadable():
+    os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            none = RS.build_scope(Path(d), _published(STORY_NONE), fetch=_fake_fetch)
+            assert none["status"] == RS.NONE
+            # No release: every file outside the analysis is flagged.
+            assert RS.extra_files(["src/main/java/owner/OwnerController.java"], none) == [
+                "src/main/java/owner/OwnerController.java"]
+
+            def boom(repo, n):
+                raise RuntimeError(f"{repo}#{n}: the token was rejected")
+            bad = RS.build_scope(Path(d), _published(), fetch=boom)
+            assert bad["status"] == "unreadable" and "rejected" in bad["error"]
+            txt = "\n".join(RS.evidence_lines(["src/main/java/X.java"], bad))
+            assert "could not be read" in txt
+            old = RS.build_scope(Path(d), _doc(FILES_TABLE), fetch=_fake_fetch)
+            assert old["status"] == "unknown"
+    finally:
+        os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+def test_build_run_records_scope_before_context_and_pr_body_flags_extras():
+    from phases import phase_by_id
+    import pr_evidence as PE
+    pub = _published().replace("| Approve / Reject |", "| Approve |")
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        rel = AN.doc_rel(HarnessConfig(), "PC-9")
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(pub, encoding="utf-8")
+        sm, run = _sm_build(repo, hd)
+        run.story, run.story_path = pub, rel
+        old_fetch, old_changed = RS.fetch_pr_files, PE._changed
+        RS.fetch_pr_files = _fake_fetch
+        PE._changed = lambda root: ["src/main/java/owner/Owner.java",
+                                    "src/main/java/owner/OwnerMapper.java"]
+        try:
+            assert sm._prepare_release_scope(run, phase_by_id("context")) is False
+            assert run.release_scope["mode"] == "build"
+            assert run.release_scope["status"] == RS.RESOLVED
+            body = "\n".join(PE.evidence_lines(repo, run))
+        finally:
+            RS.fetch_pr_files, PE._changed = old_fetch, old_changed
+            os.environ.pop("GITHUB_REPOSITORY", None)
+    assert "Outside the release, not in the approved analysis (1)" in body
+    assert "`src/main/java/owner/OwnerMapper.java`" in body
+
+
+def test_build_scope_in_another_repo_takes_only_its_rows():
+    run, repo, hd, ex = _drive(_doc(MULTI_TABLE), STORY_PRS)       # analysed in member-portal
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    os.environ["GITHUB_REPOSITORY"] = "other-org/mobile-app"       # built in mobile-app
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            bs = RS.build_scope(Path(d), pub, fetch=_fake_fetch)
+    finally:
+        os.environ.pop("GITHUB_REPOSITORY", None)
+    assert bs["analysis_files"] == ["src/app/name.pipe.ts", "src/app/owner.service.ts"]
+    assert bs["prs"] == ["#7"] and bs["files"] == ["src/app/owner.service.ts"]
+
+
+def test_build_prompt_limits_the_run_to_its_own_repo():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            repo, hd = _setup(d)
+            run = RunState(feature_id="PC-9", story=_doc(MULTI_TABLE), current_phase="context",
+                           story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
+            for pid in ("context", "prompt_steps", "coding"):
+                p = build_task_prompt(phase_by_id(pid), run, repo)
+                assert "THIS RUN IS IN acme/member-portal" in p, pid
+                assert "Rows for other repositories" in p, pid
+    finally:
+        os.environ.pop("GITHUB_REPOSITORY", None)
+
+
 if __name__ == "__main__":
     import sys
     fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]

@@ -47,6 +47,13 @@ THE BUILD RUN (after the lead merged the document)
                  machine halts the build run before context when a flagged file
                  IN ITS REPO has no decision, and after coding when the run
                  changed a file in its repo that was rejected.
+  build_scope()  before context: this repo's rows of the analysis's files table
+                 and the files the release's PRs changed in this repo (the
+                 document records the PRs and the analysed repo in harness tags).
+  evidence_lines() in the build PR body: application files the run changed
+                 that are in neither, "Outside the release, not in the approved
+                 analysis", for the reviewer. Never stops the run.
+The build prompts also tell the run to make only its own repo's rows.
 """
 from __future__ import annotations
 
@@ -67,6 +74,12 @@ _BLOCK_RE = re.compile(re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + 
                        re.DOTALL)
 FIX_REPOS_TAG = "<!-- harness:fix-repos: {} -->"
 _FIX_REPOS_RE = re.compile(r"<!-- harness:fix-repos:\s*(.*?)\s*-->")
+# The release's pull requests, as full owner/name#n, for the build run.
+RELEASE_PRS_TAG = "<!-- harness:release-prs: {} -->"
+# The repo the analysis ran in: what "this repo" in its files table means.
+ANALYSED_REPO_TAG = "<!-- harness:analysed-repo: {} -->"
+_ANALYSED_REPO_RE = re.compile(r"<!-- harness:analysed-repo:\s*(.*?)\s*-->")
+_RELEASE_PRS_RE = re.compile(r"<!-- harness:release-prs:\s*(.*?)\s*-->")
 
 # status values stored on run.release_scope["status"]
 NOT_GIVEN = "not_given"      # no Release PRs line
@@ -397,7 +410,7 @@ def check(doc_text: str, scope: dict, repo_root: Path, is_test=None,
     scope = scope or {}
     this_repo = this_repo or scope.get("repo")
     res = {"ok": True, "problem": None, "rows": [], "flagged": [], "inside": [],
-           "tests": [], "repos": []}
+           "tests": [], "repos": [], "this_repo": this_repo}
     rows = fix_files(doc_text, this_repo)
     if rows is None:
         res["ok"] = False
@@ -459,8 +472,14 @@ def block(scope: dict | None, res: dict | None) -> str:
     res = res or {}
     st = scope.get("status")
     repos = res.get("repos") or []
+    prs_tag = (", ".join(f"{p.get('repo') or scope.get('repo')}#{p['number']}"
+                         for p in scope.get("prs", []))
+               if st == RESOLVED else "none")
     out = [f"{BLOCK_BEGIN}\n## Release scope check (recorded by the harness, not by the model)\n\n",
-           FIX_REPOS_TAG.format(", ".join(repos)) + "\n\n"]
+           FIX_REPOS_TAG.format(", ".join(repos)) + "\n",
+           RELEASE_PRS_TAG.format(prs_tag) + "\n"
+           + (ANALYSED_REPO_TAG.format(res.get("this_repo")) + "\n" if res.get("this_repo") else "")
+           + "\n"]
     if repos:
         out.append("The fix changes files in: " + ", ".join(f"`{r}`" for r in repos)
                    + (". Each repo is built by its own build run, in the order the "
@@ -542,6 +561,103 @@ def fix_repos(doc_text: str) -> list:
     if not m:
         return []
     return [r.strip() for r in m.group(1).split(",") if r.strip()]
+
+
+def release_prs(doc_text: str):
+    """The release's pull requests recorded in a published analysis:
+    None when the document predates the tag, [] when none were given, else
+    [{"repo", "number"}]."""
+    m = _RELEASE_PRS_RE.search(doc_text or "")
+    if not m:
+        return None
+    v = m.group(1).strip()
+    if not v or v.lower() == "none":
+        return []
+    out = []
+    for part in v.split(","):
+        mm = re.match(r"\s*([\w.-]+/[\w.-]+)#(\d+)\s*$", part)
+        if mm:
+            out.append({"repo": mm.group(1), "number": int(mm.group(2))})
+    return out
+
+
+def build_scope(repo_root: Path, doc_text: str, fetch=None) -> dict:
+    """What a BUILD run from an approved analysis needs to flag its own extra
+    files: the analysis's files for THIS repo and the files the release's pull
+    requests changed in THIS repo. Never raises: a PR that cannot be read gives
+    status "unreadable" (the build is not stopped; the PR body says so).
+    status: resolved | none (no release PRs) | unknown (older document) |
+    unreadable."""
+    fetch = fetch or fetch_pr_files
+    me = this_repository(Path(repo_root))
+    m = _ANALYSED_REPO_RE.search(doc_text or "")
+    analysed = m.group(1).strip() if m else me       # older document: assume here
+    rows = fix_files(doc_text, analysed) or []
+    mine = sorted({r["file"] for r in rows if me and short(r["repo"]) == short(me)})
+    out = {"mode": "build", "repo": me, "analysis_files": mine, "files": []}
+    prs = release_prs(doc_text)
+    if prs is None:
+        out["status"] = "unknown"
+        return out
+    mine_prs = [p for p in prs if me and short(p["repo"]) == short(me)]
+    out["prs"] = [f"#{p['number']}" for p in mine_prs]
+    if not prs:
+        out["status"] = NONE
+        return out
+    prefix = _git(Path(repo_root), "rev-parse", "--show-prefix")
+    files = set()
+    try:
+        for p in mine_prs:
+            files.update(_to_repo_relative(fetch(me, p["number"]), prefix))
+    except RuntimeError as e:
+        out["status"] = "unreadable"
+        out["error"] = str(e)[:200]
+        return out
+    out["status"] = RESOLVED
+    out["files"] = sorted(files)
+    return out
+
+
+def extra_files(changed: list, scope: dict, is_test=None) -> list:
+    """Application files a build run changed that are neither in the approved
+    analysis's file table for this repo nor (when the release is known) in the
+    release's pull requests: no reviewer has approved them."""
+    is_test = is_test or (lambda rel: False)
+    scope = scope or {}
+    listed = set(scope.get("analysis_files") or [])
+    release = set(scope.get("files") or []) if scope.get("status") == RESOLVED else set()
+    return [f for f in changed if f not in listed and f not in release and not is_test(f)]
+
+
+def evidence_lines(changed: list, scope: dict, is_test=None) -> list:
+    """The PR-body lines for a build run from an approved analysis."""
+    scope = scope or {}
+    if scope.get("mode") != "build":
+        return []
+    extra = extra_files(changed, scope, is_test)
+    st = scope.get("status")
+    basis = {RESOLVED: "outside the release PRs ("
+                       + (", ".join(scope.get("prs") or []) or "none in this repo") + ")",
+             NONE: "with no release PRs given in the analysis",
+             "unknown": "(the analysis predates the release-PR record, so the release "
+                        "files were not compared)",
+             "unreadable": "(the release PRs could not be read: "
+                           + str(scope.get("error", "")) + ")"}.get(st, "")
+    out = []
+    if extra:
+        out.append(f"**Outside the release, not in the approved analysis ({len(extra)}):** "
+                   f"this run changed these application files, which the approved "
+                   f"analysis does not list for this repo, {basis}. No reviewer has "
+                   f"approved them yet: check each before merging.")
+        out += [f"- `{f}`" for f in extra[:60]]
+        if len(extra) > 60:
+            out.append(f"- ... and {len(extra) - 60} more")
+    else:
+        out.append(f"**Release scope:** every application file this run changed is in "
+                   f"the approved analysis or inside the release PRs "
+                   f"{'' if st == RESOLVED else basis}".rstrip() + ".")
+    out.append("")
+    return out
 
 
 def decisions(doc_text: str) -> list:

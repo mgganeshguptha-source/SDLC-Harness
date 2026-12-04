@@ -2230,6 +2230,23 @@ class StateMachine:
                 run.halt_detail = f"approved analysis: {len(open_rows)} undecided release-scope row(s)"
                 run.save(self.harness_dir)
                 return True
+            # Record this repo's share of the analysis and the release's files,
+            # so the PR body can flag files the build adds outside both. Never
+            # stops the run.
+            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+                try:
+                    bs = RS.build_scope(self.repo_root, run.story or "")
+                except Exception as e:
+                    bs = {"mode": "build", "status": "unreadable",
+                          "error": f"{type(e).__name__}: {e}"[:200], "analysis_files": []}
+                run.release_scope = bs
+                self.log(f"  [release-scope] build from approved analysis: "
+                         f"{len(bs.get('analysis_files') or [])} file(s) listed for "
+                         f"this repo; release files: {bs.get('status')}"
+                         + (f" ({len(bs.get('files') or [])})" if bs.get("files") else ""))
+                if bs.get("status") == "unreadable":
+                    self.log(f"  [release-scope] WARNING: {bs.get('error')} — the PR "
+                             f"will say the release files were not compared")
             return False
         if phase.id != ANALYSIS_PHASE:
             return False

@@ -263,6 +263,21 @@ def evidence_lines(repo_root, run) -> list:
                 "started or was last resumed): "
                 + ", ".join(f"{n} ({c})" for n, c in loops) + ".", ""]
 
+    # ---- release scope (build run from an approved analysis) ----
+    try:
+        import release_scope as _RS
+        scope = getattr(run, "release_scope", None) or {}
+        if scope.get("mode") == "build":
+            try:
+                from config import HarnessConfig as _HCe
+                _cfg = _HCe.load(hd, repo_root=root)
+                _ist = lambda f: _is_test(f) or _cfg.is_test_file(f)  # noqa: E731
+            except Exception:
+                _ist = _is_test
+            out += _RS.evidence_lines(_changed(root), scope, _ist)
+    except Exception:
+        pass
+
     # ---- test files ----
     try:
         tests = [f for f in _changed(root) if _is_test(f)]
