@@ -339,6 +339,9 @@ class HarnessConfig:
     #   off       -> feasibility is not assessed at all
     # Only the FEASIBILITY half is affected. [NEEDS CLARIFICATION] always blocks —
     # an ambiguous story can never be guessed into code, regardless of this setting.
+    # A (SCOPE_MISMATCH) blocker — the story belongs to another repository —
+    # also halts in every mode, off included (backlog #20, scope_gate.py). A
+    # story can override it with "**Scope confirmed:** this repository".
     # Non-blocking modes announce themselves on EVERY run: a gate that is quietly
     # switched off is worse than no gate, because the log still looks assured —
     # the same failure mode as a formatter that silently never ran.

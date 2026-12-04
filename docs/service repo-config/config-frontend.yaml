@@ -327,6 +327,9 @@ max_review_retries: 2
 #   off       => feasibility is not assessed at all
 # NOTE: [NEEDS CLARIFICATION] ALWAYS blocks, in every mode — an ambiguous story
 # is never guessed into code. This setting governs only the feasibility half.
+# NOTE: a (SCOPE_MISMATCH) blocker - the story belongs to another repository -
+# also halts in every mode, off included. If context is wrong, add to the story:
+#   **Scope confirmed:** this repository
 # Start advisory for early runs; move to blocking once verdicts prove sound.
 blocker_gate: advisory
 
