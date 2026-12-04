@@ -692,6 +692,13 @@ class StateMachine:
                     self.log("  [baseline] already-failing tests listed in the PR body")
             except Exception as _e:
                 self.log(f"  [baseline] PR note skipped ({type(_e).__name__})")
+            # The story overrode a SCOPE_MISMATCH blocker (scope_gate.py, #20).
+            try:
+                import scope_gate as _SCGp
+                if _SCGp.add_to_pr_body(self.repo_root, run):
+                    self.log("  [harness] scope override noted in the PR body")
+            except Exception as _e:
+                self.log(f"  [harness] scope PR note skipped ({type(_e).__name__})")
             # unit_testing wrote no test and said why (tests_written.py, #7).
             try:
                 import tests_written as _TWp
@@ -920,7 +927,8 @@ class StateMachine:
                     from blocked import halt_message as _blocked_msg
                     _d = external_declaration(_ext, self.repo_root, _cfgp.target_module,
                                               getattr(run, "reference_repos", None) or [])
-                    _m = _blocked_msg(run.feature_id, phase.id, _d, verified=_ev)
+                    _m = _blocked_msg(run.feature_id, phase.id, _d, verified=_ev,
+                                      repo_root=self.repo_root)
                     self.log(_m)
                     run.status = "halted"
                     run.halt_gate = HG.MANUAL_CHANGE_REQUIRED
@@ -1009,7 +1017,8 @@ class StateMachine:
                 self.log(f"  [harness] blocked-file check skipped ({type(_e).__name__})")
 
         if _decl is not None and (_decl.declared or _detected):
-            msg = halt_message(run.feature_id, phase.id, _decl, _detected)
+            msg = halt_message(run.feature_id, phase.id, _decl, _detected,
+                               repo_root=self.repo_root)
             if _detected and not _decl.declared:
                 msg += ("  (The phase tried to write this file rather than declaring it.\n"
                         "   The write was refused; nothing was changed.)\n")
@@ -1242,6 +1251,31 @@ class StateMachine:
                     run.halt_gate = HG.CLARIFICATION
                     run.save(self.harness_dir)
                     return run
+
+                # --- wrong repository: halts in EVERY blocker_gate mode (#20) ---
+                # OP014-39782: context said SCOPE_MISMATCH, blocker_gate was
+                # advisory, and prompt_steps + coding were spent on a story that
+                # could not be done here. A person can override per story with
+                # "**Scope confirmed:** this repository" in the story file.
+                if cr.scope_blockers:
+                    import scope_gate as _SCG
+                    _ov = _SCG.override(run, self.repo_root)
+                    if _ov:
+                        self.log(f"  [harness] SCOPE_MISMATCH overridden by the story "
+                                 f"('{_ov}') — the run continues; noted in the PR")
+                        run.scope_override = "; ".join(cr.scope_blockers)[:1000]
+                        cr.blockers = [b for b in cr.blockers
+                                       if not b.startswith("(SCOPE_MISMATCH)")]
+                    else:
+                        _m = _SCG.halt_message(cr.scope_blockers, cr.scanned_file,
+                                               getattr(run, "story_path", None))
+                        self.log(_m)
+                        run.last_feedback = _m
+                        run.status = "needs_input"
+                        run.halt_gate = HG.FEASIBILITY
+                        run.halt_detail = "story belongs to another repository"
+                        run.save(self.harness_dir)
+                        return run
 
                 # --- blockers: blocking unless the gate is advisory/off ---
                 if cr.blockers:

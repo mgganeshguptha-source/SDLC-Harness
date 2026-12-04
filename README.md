@@ -301,7 +301,10 @@ Each gate sits between phases and is enforced by the engine, not the model.
 - **Context gate** — scans the context file for two markers from the
   `build-context` skill. `[NEEDS CLARIFICATION]` **always blocks, in every mode.**
   The feasibility verdict (`VERDICT: GO / NO_GO` with `[BLOCKER]: (CLASS)`) blocks
-  only when `blocker_gate: blocking`.
+  only when `blocker_gate: blocking` — except `(SCOPE_MISMATCH)`, the story
+  belongs to another repository, which halts in every mode (`off` included).
+  A story overrides it with `**Scope confirmed:** this repository`; the
+  override is stated in the PR.
 - **Write boundary (the interlock)** — every file the agent attempts to write, in
   every phase, is checked against that phase's allowed-writes globs. Any
   out-of-bounds write fails the phase immediately with `BOUNDARY_VIOLATION`. This
@@ -466,6 +469,7 @@ Flat package under `harness/`.
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |
 | `tests_written.py` | #7: `unit_testing` must write a test or give a reason in `.harness/no-tests.md` |
+| `scope_gate.py` | #20: a story that belongs to another repository (SCOPE_MISMATCH) halts after context in every `blocker_gate` mode |
 | `classpath_check.py` | Checks a flagged external class against the module's real compile classpath before the run halts. A class inherited from a parent POM or pulled in transitively is cleared and the run continues; only a class genuinely absent halts. Needs `runs_build: true`; when the classpath cannot be resolved nothing is cleared |
 | `contracts.py` | The pinned exit-code contract the orchestrator speaks |
 | `executor.py` | The PhaseExecutor: builds the prompt, runs the agent, enforces the write boundary, iteration cap, artifact and scope checks |

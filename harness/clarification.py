@@ -184,6 +184,10 @@ class ClarificationResult:
     blockers: list = field(default_factory=list)   # classified => blocking
     advisory: list = field(default_factory=list)   # unclassified blockers / notes
     downgraded: bool = False                       # NO_GO with no valid class
+    # (SCOPE_MISMATCH) blockers: the story belongs to another repository.
+    # Collected in EVERY blocker_gate mode, off included (backlog #20): the
+    # state machine halts on them whatever the mode.
+    scope_blockers: list = field(default_factory=list)
     # True when no context file was written at all. That is a failed phase, not
     # an ambiguous story: the state machine halts it as ARTIFACT_MISSING so a
     # developer is never sent to "clarify" a story that was never the problem.
@@ -225,6 +229,8 @@ def scan_context(repo_root: Path,
     classified blockers. `check_feasibility=False` skips the feasibility half
     entirely (config: blocker_gate: off) while leaving clarifications enforced.
     `written_after` (epoch seconds) ignores files older than the phase attempt.
+        SCOPE_MISMATCH blockers are collected into `scope_blockers` even when
+    check_feasibility is False (backlog #20).
     """
     f = _newest_context_file(repo_root, search_dir, written_after)
     if f is None:
@@ -251,9 +257,17 @@ def scan_context(repo_root: Path,
     res = ClarificationResult(clear=False, scanned_file=str(f), items=items,
                               design_required=design_required)
 
+    # ---- wrong repository (#20): checked whatever blocker_gate says ----
+    for raw in _BLOCKER_LINE.findall(text):
+        if _is_sentinel(raw):
+            continue
+        cls, desc = _classify_blocker(raw)
+        if cls == "SCOPE_MISMATCH":
+            res.scope_blockers.append(f"({cls}) {desc}")
+
     if not check_feasibility:
         res.verdict = "SKIPPED"
-        res.clear = not items
+        res.clear = not items and not res.scope_blockers
         return res
 
     # ---- feasibility ----

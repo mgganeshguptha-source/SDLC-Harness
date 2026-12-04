@@ -119,13 +119,53 @@ def _wrap(text: str, width: int = 72):
     return lines or [""]
 
 
+def outside_repo(target: str, repo_root) -> str:
+    """Why the file to change is not in this repository, or '' when it is (or
+    cannot be told). Backlog #22: the manual-change halt told the developer to
+    edit the file on the base branch even when it lived in another repo
+    (OP014-39782, mpa-web/src/app/... belongs to dx_mpa_responsive)."""
+    if not target or repo_root is None:
+        return ""
+    try:
+        from plan_check import _outside_reason, _normalise
+        t = _normalise(str(target).split()[0].strip("`'\",;"))
+        return _outside_reason(t, Path(repo_root), "") or ""
+    except Exception:
+        return ""
+
+
+def _other_repo_message(feature_id: str, phase_id: str, decl: BlockedDeclaration,
+                        target: str, reason: str) -> str:
+    m = "\n  ========== CHANGE BELONGS TO ANOTHER REPOSITORY ==========\n"
+    m += f"  The '{phase_id}' phase stopped: the file it needs to change is not\n"
+    m += "  in this repository.\n\n"
+    m += f"  File to change : {target}\n"
+    m += f"                   ({reason})\n"
+    if decl.needs:
+        m += f"  What is needed : {decl.needs}\n"
+    if decl.why:
+        m += f"  Why            : {decl.why}\n"
+    m += "\n  What to do:\n"
+    m += "    1. run this story on the repository that owns that file (a fresh\n"
+    m += "       run there, not a resume here)\n"
+    m += "    2. if part of the story does belong here, split the story and run\n"
+    m += "       each part on its own repository\n"
+    m += f"  A resume of {feature_id} here would stop at the same point.\n"
+    m += "  ==========================================================\n"
+    return m
+
+
 def halt_message(feature_id: str, phase_id: str, decl: BlockedDeclaration,
-                 detected_path: str | None = None, verified: str = "") -> str:
+                 detected_path: str | None = None, verified: str = "",
+                 repo_root=None) -> str:
     """The message a developer reads. It must answer three questions: what do I
     change, why could the harness not do it, and how do I continue."""
     needs = decl.needs or (
         f"a change to {detected_path}" if detected_path else "a change it is not permitted to make")
     target = decl.file or detected_path or "(not stated)"
+    _elsewhere = outside_repo(decl.file or detected_path or "", repo_root)
+    if _elsewhere:
+        return _other_repo_message(feature_id, phase_id, decl, target, _elsewhere)
 
     m = "\n  ========== MANUAL CHANGE REQUIRED ==========\n"
     m += f"  The '{phase_id}' phase stopped because it needs a change it is not\n"
