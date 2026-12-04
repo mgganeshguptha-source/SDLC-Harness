@@ -1,0 +1,158 @@
+# =============================================================================
+# SDLC-Harness/.github/workflows/repo-purpose.yml
+# REUSABLE WORKFLOW: suggest the `purpose` line of .harness/repo_list.yaml for
+# up to three repos, from their code.
+#
+# The analysis and context phases choose which other repos to read from each
+# repo's purpose alone, so a vague purpose can make them miss the repo that holds
+# a bug's cause. This workflow clones each repo read-only, extracts facts from the
+# code with a script (APIs, data, outbound calls, client libraries, SOAP,
+# identity, Angular routes — configuration key NAMES only, never values), and
+# asks Copilot for one purpose line per repo from those facts only (tools
+# denied). harness/repo_purpose.py has the details.
+#
+# OUTPUT: the job summary (and the `repo-purpose` artifact) — a ready-to-paste
+# repo_list.yaml block plus the facts behind each line. It commits nothing and
+# opens no PR: a person reviews the lines and pastes them in.
+#
+# COST: one short Copilot session per repo (the facts, one line back). Set
+# facts_only: true for no model call and no credits.
+# =============================================================================
+name: Repo purpose (engine)
+
+on:
+  workflow_call:
+    inputs:
+      repo_1:
+        description: "owner/name or owner/name@branch (default branch when no @branch)"
+        required: true
+        type: string
+      repo_2:
+        description: "Optional second repo, same form"
+        required: false
+        default: ""
+        type: string
+      repo_3:
+        description: "Optional third repo, same form"
+        required: false
+        default: ""
+        type: string
+      model:
+        description: "Copilot model for the one-line summary"
+        required: false
+        default: "claude-sonnet-5"
+        type: string
+      facts_only:
+        description: "true = facts only, no model call, no credits"
+        required: false
+        default: false
+        type: boolean
+      python-version:
+        required: false
+        default: "3.13"
+        type: string
+      node-version:
+        required: false
+        default: "22"
+        type: string
+      engine_ref:
+        description: "Tag/branch of SDLC-Harness to run"
+        required: false
+        default: "v1"
+        type: string
+      engine_repo:
+        description: "owner/repo holding the harness engine"
+        required: false
+        default: "mgganeshguptha-source/SDLC-Harness"
+        type: string
+    secrets:
+      COPILOT_GITHUB_TOKEN:
+        description: >-
+          Repo-access token: checkout of the engine and read access to every repo
+          named in repo_1..repo_3. A classic PAT is acceptable here.
+        required: true
+      COPILOT_MODEL_TOKEN:
+        description: >-
+          OPTIONAL Copilot model credential. Leave unset to use the built-in
+          Actions token (copilot-requests: write). Never a classic PAT (ghp_).
+        required: false
+
+jobs:
+  repo-purpose:
+    runs-on: ubuntu-24.04
+    # Reads only. copilot-requests: write lets the built-in Actions token pay
+    # for the model calls; it must be granted in the caller too.
+    permissions:
+      contents: read
+      copilot-requests: write
+    timeout-minutes: 45
+    steps:
+      - name: Check COPILOT_GITHUB_TOKEN is set
+        env:
+          TOKEN_SET: ${{ secrets.COPILOT_GITHUB_TOKEN != '' }}
+        run: |
+          if [ "$TOKEN_SET" != "true" ]; then
+            echo "::error title=COPILOT_GITHUB_TOKEN not set::Add the secret COPILOT_GITHUB_TOKEN on ${{ github.repository }} (a token that can read ${{ inputs.engine_repo }} and the repos to describe)."
+            exit 1
+          fi
+
+      - name: Checkout SDLC-Harness
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+
+      - name: Verify engine checkout
+        run: |
+          if [ ! -f engine/harness/repo_purpose.py ]; then
+            echo "::error title=Engine too old or missing::engine/harness/repo_purpose.py not found in ${{ inputs.engine_repo }}@${{ inputs.engine_ref }}. Use an engine_ref that includes it."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Set up Node
+        if: ${{ !inputs.facts_only }}
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies
+        run: pip install -r engine/requirements.txt
+
+      - name: Install GitHub Copilot CLI
+        if: ${{ !inputs.facts_only }}
+        run: npm install -g @github/copilot
+
+      - name: Describe repos
+        working-directory: engine/harness
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          COPILOT_MODEL_TOKEN: ${{ secrets.COPILOT_MODEL_TOKEN || github.token }}
+          REPO_1: ${{ inputs.repo_1 }}
+          REPO_2: ${{ inputs.repo_2 }}
+          REPO_3: ${{ inputs.repo_3 }}
+          MODEL: ${{ inputs.model }}
+          FACTS_ONLY: ${{ inputs.facts_only }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/engine/harness"
+          args=(--repo "$REPO_1" --repo "$REPO_2" --repo "$REPO_3"
+                --model "$MODEL" --workdir "$RUNNER_TEMP"
+                --out "$GITHUB_WORKSPACE/repo-purpose")
+          if [ "$FACTS_ONLY" = "true" ]; then args+=(--facts-only); fi
+          python repo_purpose.py "${args[@]}"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-purpose
+          path: |
+            repo-purpose.md
+            repo-purpose.yaml
+          if-no-files-found: ignore
