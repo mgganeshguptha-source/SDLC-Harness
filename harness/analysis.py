@@ -201,15 +201,72 @@ def acceptance_criteria(text: str):
             if re.match(r"^\s*(?:[-*]|\d+[.)])\s+\S", ln)]
 
 
-def content_problems(text: str) -> list:
-    """What makes the document unusable as the build run's story: no suggested
-    code fix, no acceptance criteria, or a criterion still holding template
-    text. [] when it is usable. Checked when the analysis is published and
-    again when a build run starts from it (the reviewer may have edited it)."""
+OPTIONS_HEADING = "Fix options"
+
+
+def _meaningful(body: str | None) -> bool:
+    """True when `body` says something: comments, template placeholders,
+    markdown punctuation and bare labels removed, words remain."""
+    if body is None:
+        return False
+    t = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    t = _PLACEHOLDER_RE.sub("", t)
+    t = re.sub(r"\*\*\s*(Change|Code|Symbols touched|Trade-off)\s*:?\s*\*\*\s*:?", "", t,
+               flags=re.IGNORECASE)
+    t = re.sub(r"(?im)^\s*#+.*$", "", t)                   # sub-headings alone
+    t = re.sub(r"[`*_>#|\-:]+", " ", t)
+    return bool(re.search(r"[A-Za-z]{3,}", t))
+
+
+def approved_fix(text: str) -> str | None:
+    """Where the build run finds the approved fix: "suggested" (the Suggested
+    code fix section says something), "options" (the Fix options section has
+    an option with a Change line, and either a Recommendation line or only one
+    option left), or None."""
+    if _meaningful(_section(text, FIX_HEADING)):
+        return "suggested"
+    opts = _section(text, OPTIONS_HEADING)
+    if opts is None:
+        return None
+    opts_main = opts.split(f"### {_FILES_HEADING_PREFIX}")[0]
+    changes = [m.group(1) for m in re.finditer(
+        r"\*\*\s*Change\s*:?\s*\*\*\s*:?(.*)", opts_main, flags=re.IGNORECASE)]
+    if not any(_meaningful(c) for c in changes):
+        return None
+    n_options = len(re.findall(r"(?im)^###\s+Option\b", opts_main))
+    rec = re.search(r"\*\*\s*Recommendation\s*:?\s*\*\*\s*:?(.*)", opts_main, re.IGNORECASE)
+    rec_given = bool(rec) and bool(re.search(r"[A-Za-z0-9]",
+                                             _PLACEHOLDER_RE.sub("", rec.group(1))))
+    if n_options <= 1 or rec_given:
+        return "options"
+    return None
+
+
+_FILES_HEADING_PREFIX = "Files the recommended option changes"
+
+
+def content_problems(text: str, for_build: bool = False) -> list:
+    """What makes the document unusable as the build run's story. [] when it is
+    usable.
+
+    At publish time (for_build False) the model must have written the
+    Suggested code fix and the Acceptance criteria.
+
+    For a BUILD run (for_build True) the reviewer may have trimmed it: the
+    Suggested code fix may be empty when the Fix options section still shows
+    the approved option (its Change line, and a Recommendation line or a
+    single option left). Acceptance criteria stay required: the acceptance
+    gate checks the code against them."""
     problems = []
-    fix = _section(text, FIX_HEADING)
-    if fix is None or not re.sub(r"<!--.*?-->", "", fix, flags=re.DOTALL).strip():
-        problems.append(f"no '{FIX_HEADING}' section, or it is empty")
+    if for_build:
+        if approved_fix(text) is None:
+            problems.append(f"no approved fix: the '{FIX_HEADING}' section is empty and "
+                            f"'{OPTIONS_HEADING}' shows no option with a 'Change:' line "
+                            f"(with a 'Recommendation:' line, or only one option left)")
+    else:
+        fix = _section(text, FIX_HEADING)
+        if not _meaningful(fix):
+            problems.append(f"no '{FIX_HEADING}' section, or it is empty")
     acs = acceptance_criteria(text)
     if not acs:
         problems.append(f"no '{AC_HEADING}' section, or it lists no criterion")

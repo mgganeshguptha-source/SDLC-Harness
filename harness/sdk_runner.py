@@ -1542,7 +1542,10 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         _approved_analysis_block = (
             f"THIS STORY IS AN APPROVED BUG ANALYSIS ({run.story_path}), reviewed "
             f"and merged by a lead. Build the fix it describes: its 'Suggested "
-            f"code fix' section is the reviewed APPROACH to follow — keep to it, but "
+            f"code fix' section (or, where that section is empty, the recommended "
+            f"option in its 'Fix options' section — build only that option; any "
+            f"other option there is background) is the reviewed APPROACH to "
+            f"follow — keep to it, but "
             f"design the exact edits against the code as it is now, and do not copy "
             f"code from the document as is (it was written during analysis and may "
             f"be out of date); its 'Acceptance "

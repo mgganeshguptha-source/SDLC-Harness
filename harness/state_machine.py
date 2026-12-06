@@ -2219,7 +2219,7 @@ class StateMachine:
                 rel, dec = None, {}
             import analysis as _ANb
             if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
-                _bp = _ANb.content_problems(run.story or "")
+                _bp = _ANb.content_problems(run.story or "", for_build=True)
                 if _bp:
                     self.log(f"  ! STORY — the approved analysis "
                              f"{run.story_path} cannot be built as it stands: "
