@@ -722,6 +722,22 @@ def test_build_prompt_limits_the_run_to_its_own_repo():
         os.environ.pop("GITHUB_REPOSITORY", None)
 
 
+def test_suggested_fix_is_an_approach_not_code_to_copy():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis",
+                       mode="analysis")
+        p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
+        assert "the APPROACH for the recommended option, in words" in p
+        assert "at most about 15 lines" in p and "more than 8 files" in p
+        run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="coding",
+                       story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
+        p = build_task_prompt(phase_by_id("coding"), run, repo)
+        assert "reviewed APPROACH to follow" in p and "do not copy" in p
+        assert "is the change to make" not in p
+
 def test_stamp_records_this_repo_and_the_other_repos_read():
     src = {"repository": "BCBSM/dx_mpa_responsive-harness", "commit": "e525f5b",
            "branch": "MPR_DEV", "analysed_at": "t", "story_path": "s", "story_sha256": "h",
@@ -739,6 +755,86 @@ def test_stamp_records_this_repo_and_the_other_repos_read():
     run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
     pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
     assert "> - Repository: `acme/member-portal`" in pub
+
+
+# ---------------------------- build: suggested fix optional, criteria required
+def _trim(doc, drop_suggested=True, drop_b=False, drop_rec=False, add_b=True):
+    """The test document as a reviewer might trim it."""
+    if add_b:
+        doc = doc.replace("**Recommendation:** A",
+                          "### Option B — map names in the UI\n\n- **Change:** map names in "
+                          "the frontend\n\n**Recommendation:** A")
+    if drop_b:
+        doc = doc.replace("### Option B — map names in the UI\n\n- **Change:** map names in "
+                          "the frontend\n\n", "")
+    if drop_rec:
+        doc = doc.replace("**Recommendation:** A\n", "")
+    if drop_suggested:
+        i, j = doc.index("## 12. Suggested code fix"), doc.index("## 13. Acceptance criteria")
+        doc = doc[:i] + "## 12. Suggested code fix\n\n" + doc[j:]
+    return doc
+
+
+def test_build_accepts_an_empty_suggested_fix_when_the_option_is_clear():
+    full = _doc(FILES_TABLE)
+    assert AN.approved_fix(_trim(full, drop_suggested=False)) == "suggested"
+    # Two options and a Recommendation line.
+    assert AN.content_problems(_trim(full), for_build=True) == []
+    assert AN.approved_fix(_trim(full)) == "options"
+    # Option B removed, Recommendation removed too: one option left is enough.
+    assert AN.content_problems(_trim(full, drop_b=True, drop_rec=True), for_build=True) == []
+
+
+def test_build_still_stops_without_a_clear_option_or_criteria():
+    full = _doc(FILES_TABLE)
+    p = AN.content_problems(_trim(full, drop_rec=True), for_build=True)
+    assert p and "no approved fix" in p[0]                     # A and B, none chosen
+    no_opts = _trim(full).replace("## 6. Fix options", "## 6. Something else")
+    assert "no approved fix" in AN.content_problems(no_opts, for_build=True)[0]
+    tpl = _trim(full).replace("- **Change:** join first and last name",
+                              "- **Change:** <what changes, in words>").replace(
+        "- **Change:** map names in the frontend", "- **Change:** <what changes>")
+    assert "no approved fix" in AN.content_problems(tpl, for_build=True)[0]
+    no_ac = _trim(full).split("## 13. Acceptance criteria")[0] + "## 14. Lead approval\n"
+    assert any("Acceptance criteria" in x for x in AN.content_problems(no_ac, for_build=True))
+
+
+def test_publish_time_still_requires_the_suggested_fix():
+    assert "Suggested code fix" in AN.content_problems(_trim(_doc(FILES_TABLE)))[0]
+    template_only = _trim(_doc(FILES_TABLE)).replace(
+        "## 12. Suggested code fix\n\n",
+        "## 12. Suggested code fix\n\n### `<path>` (<repository>)\n\n"
+        "- **Change:** <what changes, where (method or line), and why, in words>\n"
+        "- **Code:** <a short snippet only where the exact logic matters>\n\n")
+    assert AN.content_problems(template_only)                   # placeholders only
+
+
+def test_build_precheck_runs_with_an_empty_suggested_fix():
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        sm, run = _sm_build(repo, hd)
+        run.story_path = "stories/PC-9/PC-9-analysis.md"
+        run.story = _trim(_doc(FILES_TABLE), drop_b=True)
+        assert sm._prepare_release_scope(run, phase_by_id("context")) is False
+        sm, run = _sm_build(repo, hd)
+        run.story_path = "stories/PC-9/PC-9-analysis.md"
+        run.story = _trim(_doc(FILES_TABLE), drop_rec=True)
+        assert sm._prepare_release_scope(run, phase_by_id("context")) is True
+        assert "no approved fix" in run.halt_detail
+    os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+def test_build_prompt_falls_back_to_the_recommended_option():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        run = RunState(feature_id="PC-9", story=_trim(_doc(FILES_TABLE)), current_phase="context",
+                       story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
+        p = build_task_prompt(phase_by_id("context"), run, repo)
+        assert "the recommended option in its 'Fix options' section" in p
+        assert "build only that option" in p
 
 
 if __name__ == "__main__":

@@ -81,9 +81,18 @@ criteria where needed, fill its **Lead approval** section, set **Approve** or
 **Reject** for each row of its **Release scope check** table (when there is
 one) and merge. Then run the harness again for the same `feature_id` with
 `mode: build`. The build run reads `<feature_id>-analysis.md` as its story;
-this bug report is not changed and not used by it. The build run halts if a
-criterion still holds template text, if a release-scope row has no decision,
-or if it changes a file you rejected.
+this bug report is not changed and not used by it.
+
+What the build run needs from the document: the acceptance criteria (no
+template text left), and the approved fix — either the Suggested code fix
+section, or, if you empty it, the chosen option in Fix options (its Change
+line, plus the Recommendation line or only that option left). You may remove
+options you did not choose. Do not edit the harness-written sections at the
+top. To choose an option other than the recommended one, re-run the analysis
+with your choice written in the bug report instead of editing by hand.
+
+The build run halts if one of those is missing, if a release-scope row has no
+decision, or if it changes a file you rejected.
 
 ## If the run halts with questions
 

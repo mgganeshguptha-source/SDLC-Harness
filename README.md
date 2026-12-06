@@ -118,8 +118,11 @@ read it, and it is never sent as an attachment). The bug report is left as the
 developer wrote it. The context, planning and coding prompts are told to make
 the suggested fix, use its acceptance criteria and respect its release-scope
 decisions. Deterministic checks back that up: the build run halts before
-`context` when a criterion still holds template text, the fix or criteria
-section is missing, or a flagged file has no decision; and after `coding` when
+`context` when the acceptance criteria are missing or a criterion still holds
+template text, when no approved fix can be found (the Suggested code fix may be
+emptied by the reviewer as long as Fix options still shows the chosen option's
+Change line, with a Recommendation line or a single option left), or when a
+flagged file has no decision; and after `coding` when
 the run changed a file the reviewer rejected or left undecided. A build run
 changes only the repo it runs in: when the document puts the fix in another
 repo, the run halts before `context` and says where to run it (copy the
