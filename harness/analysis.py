@@ -106,8 +106,19 @@ def _git(repo_root: Path, *args: str) -> str:
 
 
 def analysed_source(repo_root: Path, run) -> dict:
-    """What the analysis read, as facts the harness can vouch for."""
+    """What the analysis read, as facts the harness can vouch for: this repo
+    and every other repo it cloned for the analysis (reference_repos.py)."""
+    try:
+        from release_scope import this_repository
+        repo = this_repository(Path(repo_root)) or "unknown"
+    except Exception:
+        repo = "unknown"
+    others = [{"repo": r.get("repo", "?"), "branch": r.get("branch", "?"),
+               "commit": r.get("commit", "?")}
+              for r in (getattr(run, "reference_repos", None) or []) if isinstance(r, dict)]
     return {
+        "repository": repo,
+        "other_repos": others,
         "commit": _git(repo_root, "rev-parse", "HEAD") or "unknown",
         "branch": ((os.environ.get("HARNESS_BASE_BRANCH") or "").strip()
                    or _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD") or "unknown"),
@@ -123,13 +134,16 @@ def stamp_block(src: dict) -> str:
     return (
         f"{STAMP_BEGIN}\n"
         "> **Analysed source (recorded by the harness, not by the model)**\n"
+        f"> - Repository: `{src.get('repository') or 'unknown'}`\n"
         f"> - Commit: `{src['commit']}`\n"
         f"> - Branch: `{src['branch']}`\n"
-        f"> - Analysed at (UTC): {src['analysed_at']}\n"
+        + "".join(f"> - Also read: `{o['repo']}` on `{o['branch']}` @ `{o['commit']}`\n"
+                  for o in (src.get("other_repos") or []))
+        + f"> - Analysed at (UTC): {src['analysed_at']}\n"
         f"> - Bug report: `{src['story_path']}` @ `{src['story_sha256']}`\n"
         f"> - Harness run: {src['run_id']} by {src['actor']}\n"
         ">\n"
-        "> File and line references below are valid for this commit. The code may\n"
+        "> File and line references below are valid for these commits. The code may\n"
         "> have changed since; check before relying on them.\n"
         f"{STAMP_END}\n\n"
     )

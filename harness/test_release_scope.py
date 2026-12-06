@@ -722,6 +722,25 @@ def test_build_prompt_limits_the_run_to_its_own_repo():
         os.environ.pop("GITHUB_REPOSITORY", None)
 
 
+def test_stamp_records_this_repo_and_the_other_repos_read():
+    src = {"repository": "BCBSM/dx_mpa_responsive-harness", "commit": "e525f5b",
+           "branch": "MPR_DEV", "analysed_at": "t", "story_path": "s", "story_sha256": "h",
+           "run_id": "1", "actor": "a",
+           "other_repos": [{"repo": "BCBSM/dx_mpa", "branch": "release/MPR_AWS_202612",
+                            "commit": "4100891"}]}
+    blk = AN.stamp_block(src)
+    assert "> - Repository: `BCBSM/dx_mpa_responsive-harness`" in blk
+    assert "> - Also read: `BCBSM/dx_mpa` on `release/MPR_AWS_202612` @ `4100891`" in blk
+    assert blk.index("Repository:") < blk.index("Commit:") < blk.index("Also read:")
+    # An older src without the new keys still renders.
+    old = {k: v for k, v in src.items() if k not in ("repository", "other_repos")}
+    assert "> - Repository: `unknown`" in AN.stamp_block(old)
+    # End to end: the published document names the repo it ran in.
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    assert "> - Repository: `acme/member-portal`" in pub
+
+
 if __name__ == "__main__":
     import sys
     fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
