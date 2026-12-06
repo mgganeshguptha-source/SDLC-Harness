@@ -722,6 +722,23 @@ def test_build_prompt_limits_the_run_to_its_own_repo():
         os.environ.pop("GITHUB_REPOSITORY", None)
 
 
+def test_suggested_fix_is_an_approach_not_code_to_copy():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis",
+                       mode="analysis")
+        p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
+        assert "the APPROACH for the recommended option, in words" in p
+        assert "at most about 15 lines" in p and "more than 8 files" in p
+        run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="coding",
+                       story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
+        p = build_task_prompt(phase_by_id("coding"), run, repo)
+        assert "reviewed APPROACH to follow" in p and "do not copy" in p
+        assert "is the change to make" not in p
+
+
 if __name__ == "__main__":
     import sys
     fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
