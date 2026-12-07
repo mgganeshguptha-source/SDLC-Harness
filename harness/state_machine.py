@@ -2141,7 +2141,8 @@ class StateMachine:
             rel = AN.publish(self.repo_root, cfg, run,
                              scope_block=RS.block(_scope, _res))
             AN.write_pr_body(self.repo_root, run, rel,
-                             scope_lines=RS.pr_body_lines(_scope, _res))
+                             scope_lines=RS.pr_body_lines(_scope, _res)
+                             + self._analysis_test_setup_line(run, _res, _text))
         except Exception as e:
             msg = (f"analysis document could not be published "
                    f"({type(e).__name__}: {e})")
@@ -2209,6 +2210,23 @@ class StateMachine:
         run.last_feedback = msg
         run.save(self.harness_dir)
         return True
+
+    def _analysis_test_setup_line(self, run: RunState, res: dict, text: str) -> str:
+        """PR checklist line: a fix repo set to unit_tests: none, but the
+        document still asks for automated tests there. Never stops the run."""
+        try:
+            import unit_tests_none as _UTNg
+            import release_scope as _RSg
+            none = _UTNg.repos_without_tests(self.repo_root,
+                                             _RSg.this_repository(self.repo_root),
+                                             getattr(run, "reference_repos", None) or [])
+            line = _UTNg.analysis_pr_line(none, res.get("repos") or [], text)
+            if line:
+                self.log("  [test-setup] a fix repo is set to unit_tests: none but the "
+                         "regression scope asks for automated tests — flagged in the PR")
+            return line
+        except Exception:
+            return ""
 
     def _prepare_release_scope(self, run: RunState, phase: Phase) -> bool:
         """Analysis mode: read the bug report's Release PRs line and fetch the

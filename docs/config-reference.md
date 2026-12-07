@@ -77,7 +77,8 @@ uses the engine default (`harness/config.py`).
 - **`unit_tests`** — `required` (default) or `none` for a repo with no unit-test
   set-up. `none` skips unit_testing, turns coverage off, tells the phases not to
   write tests and stops JUnit/Mockito rows halting the plan (README:
-  "Repos with no unit-test set-up").
+  "Repos with no unit-test set-up"). Analysis runs read it too (this repo and
+  committed configs of cloned repos) and write manual checks for those repos.
 - **`skip_phases`** — only `unit_testing` may be skipped: the AI writes no tests
   but the build gate still runs.
 - **`min_coverage`** — fraction on the changed classes (0.90 = 90%); 0 = gate off.

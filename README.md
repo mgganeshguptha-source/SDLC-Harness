@@ -224,6 +224,11 @@ every story. Set `unit_tests: none` in `.harness/config.yaml` for such a repo
   Test…) are dropped from the External Classes check before it decides to halt,
   and logged; any other unknown class still halts.
 - The PR's Evidence says no unit tests were written because of this setting.
+- Analysis mode reads the setting of each repo it can see (this repo, and each
+  cloned reference repo whose `.harness/config.yaml` is committed). For a repo
+  set to `none` it writes regression rows and acceptance criteria as manual
+  checks; if the published document still asks for automated tests in a fix
+  repo set to `none`, the PR checklist says so.
 
 Default `unit_tests: required` keeps today's behaviour. Adding a test set-up to
 such a repo is a build change for its owners; change the setting back after it.

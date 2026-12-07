@@ -1527,6 +1527,16 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     from release_scope import prompt_block as _release_scope_prompt, FILES_TABLE_RULE
     _release_scope_block = ((_release_scope_prompt(getattr(run, "release_scope", None))
                              + FILES_TABLE_RULE) if phase.id == "bug_analysis" else "")
+    if phase.id == "bug_analysis":
+        # unit_tests: none in this repo or a cloned repo -> manual checks there.
+        try:
+            import unit_tests_none as _UTNa
+            from release_scope import this_repository as _thisr
+            _release_scope_block += _UTNa.analysis_prompt_block(_UTNa.repos_without_tests(
+                Path(repo_root), _thisr(Path(repo_root)),
+                getattr(run, "reference_repos", None) or []))
+        except Exception:
+            pass
     # BUILD run after an approved analysis: the merged document is in the story
     # folder (and attached). Make its decisions binding on the phases that plan
     # and write the fix.
