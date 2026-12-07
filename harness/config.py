@@ -547,6 +547,12 @@ class HarnessConfig:
     # the repo's existing tests + coverage), but the AI writes no tests — for
     # repos without a maintained unit-test suite. Empty => no phase skipped.
     skip_phases: list = field(default_factory=list)
+    # "required" (default) or "none": the repo has no unit-test set-up (no test
+    # sources, no test libraries). "none" skips unit_testing, turns the coverage
+    # gate off, tells the planning/coding/review phases not to write tests, and
+    # stops test-framework classes (JUnit, Mockito...) from halting the run as
+    # missing external classes. unit_tests_none.py has the details.
+    unit_tests: str = "required"
 
     # --- unit-test mode (unit_test_mode.py) ---
     # Read only by a run started with mode: unit-test. Raw mapping from the
@@ -770,6 +776,7 @@ class HarnessConfig:
             test_globs=list(data.get("test_globs") or []),
             skip_phases=[str(x).strip() for x in (data.get("skip_phases") or [])
                          if str(x).strip() in SKIPPABLE_PHASES],
+            unit_tests=str(data.get("unit_tests") or "required").strip().lower(),
             coverage_format=(str(data.get("coverage_format", "auto")).strip().lower()
                              if str(data.get("coverage_format", "auto")).strip().lower()
                              in ("auto", "jacoco", "istanbul") else "auto"),
@@ -866,6 +873,9 @@ class HarnessConfig:
 
         # Repo root for OpenAPI auto-detection (api_spec_files not set).
         cfg._repo_root = repo_root
+        import unit_tests_none as _UTN
+        cfg.unit_tests = _UTN.parse(cfg.unit_tests)
+        _UTN.apply(cfg)
         if ANALYSIS_PHASE not in cfg.attachment_phases:
             cfg.attachment_phases = list(cfg.attachment_phases) + [ANALYSIS_PHASE]
         return cfg

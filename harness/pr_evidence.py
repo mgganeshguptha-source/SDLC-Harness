@@ -192,6 +192,13 @@ def evidence_lines(repo_root, run) -> list:
                 "**How to verify:** build the project and run its tests locally "
                 "before approving."]
     out.append("")
+    try:
+        import unit_tests_none as _UTN
+        from config import HarnessConfig as _HCut
+        if _UTN.is_none(_HCut.load(hd, repo_root=root)):
+            out += _UTN.evidence_line()
+    except Exception:
+        pass
 
     # ---- acceptance criteria ----
     try:
