@@ -132,26 +132,88 @@ class Finding:
         return f"{self.source}, line {self.line}: {self.kind.upper()} {self.masked}"
 
 
+# Tables: the label is in a header row and the values in the rows below it
+# ("EID SSN Name DOB" then "98765432 123456789 LAYA A … 04/12/2010"), in a
+# Markdown, CSV/TSV or space-aligned table. A label only finds a value on its
+# own line, so the rows under such a header are scanned for that column's
+# value type (story OP014-41576, 2026-12-07). Column positions are not used:
+# names with spaces make plain-text columns unreliable, so any value of the
+# type in a row under the header counts.
+_COLUMN_LABELS = {
+    "ssn": re.compile(r"(?i)(?<![a-z])(?:ssn|social security(?: number| no\.?)?)(?![a-z])"),
+    "dob": re.compile(r"(?i)(?<![a-z])(?:dob|d\.o\.b\.?|date of birth|birth ?date)(?![a-z])"),
+}
+_COLUMN_VALUES = {
+    "ssn": [re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])"),
+            re.compile(r"(?<![\d-])\d{9}(?![\d-])")],
+    "dob": [re.compile(r"(?<![\d/.-])\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}(?![\d/.-])")],
+}
+_TABLE_ROWS_MAX = 500
+
+
+def _is_header(line: str) -> bool:
+    """A line that can head a table: at least two cells (pipes, commas, tabs
+    or words separated by spaces) and not a Markdown heading or prose
+    sentence ending in a full stop."""
+    s = line.strip()
+    if not s or s.startswith("#") or s.endswith("."):
+        return False
+    return len([c for c in re.split(r"[|,\t]|\s{1,}", s) if c.strip()]) >= 2
+
+
+def _table_rows(lines: list, start: int):
+    """(line number, text) of the rows below a header at index `start`: up to
+    the first blank line or heading. Markdown separator rows are skipped."""
+    for i in range(start + 1, min(len(lines), start + 1 + _TABLE_ROWS_MAX)):
+        s = lines[i].strip()
+        if not s or s.startswith("#"):
+            return
+        if set(s) <= set("|-: "):
+            continue
+        yield i + 1, lines[i]
+
+
 def scan_text(text: str, source: str, kinds: list, allow: list) -> list[Finding]:
     """Deterministic scan for the enabled identifier kinds. Returns findings
     with masked values only."""
     allow_low = {a.strip().lower() for a in (allow or []) if a and a.strip()}
     found: list[Finding] = []
     seen = set()
-    for lineno, line in enumerate((text or "").splitlines(), start=1):
+
+    def add(lineno, kind, val):
+        val = (val or "").strip()
+        if not val or val.lower() in allow_low:
+            return
+        if kind == "email" and val.lower().split("@")[-1].endswith(_SAFE_EMAIL_DOMAINS):
+            return
+        key = (lineno, kind, val)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(Finding(source, lineno, kind, mask(kind, val)))
+
+    lines = (text or "").splitlines()
+    for lineno, line in enumerate(lines, start=1):
         for kind in kinds:
             for rx, grp in _PII.get(kind, []):
                 for m in rx.finditer(line):
-                    val = (m.group(grp) or "").strip()
-                    if not val or val.lower() in allow_low:
-                        continue
-                    if kind == "email" and val.lower().split("@")[-1].endswith(_SAFE_EMAIL_DOMAINS):
-                        continue
-                    key = (lineno, kind, val)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    found.append(Finding(source, lineno, kind, mask(kind, val)))
+                    add(lineno, kind, m.group(grp))
+    # Column-labelled tables.
+    for idx, line in enumerate(lines):
+        if not _is_header(line):
+            continue
+        for kind in kinds:
+            lab = _COLUMN_LABELS.get(kind)
+            if lab is None or not lab.search(line):
+                continue
+            for lineno, row in _table_rows(lines, idx):
+                for rx in _COLUMN_VALUES[kind]:
+                    for m in rx.finditer(row):
+                        v = m.group(0)
+                        if kind == "dob" and re.fullmatch(r"\d{3}-\d{2}-\d{4}", v):
+                            continue                      # SSN-shaped, not a date
+                        add(lineno, kind, v)
+    found.sort(key=lambda f: (f.line, f.kind))
     return found
 
 

@@ -376,3 +376,45 @@ def test_mock_samples_are_not_pii_scanned(tmp_path):
     assert not res.findings
     assert res.ok, res.problems
     assert any(str(i.get("name", "")).endswith(".mock-samples.json") for i in res.items), res.items
+
+
+# ---- tables: label in the header row, values in the rows below (OP014-41576)
+_TABLE_KINDS = ["ssn", "dob", "phone", "email"]
+
+
+def _kinds_by_line(text):
+    import attachments as A
+    return sorted((f.line, f.kind) for f in A.scan_text(text, "story", _TABLE_KINDS, []))
+
+
+def test_space_aligned_table_under_a_header_is_scanned():
+    text = ("EID SSN Name    DOB\n"
+            "12345678     1234    LAYAN A ELMALIKI    mm/DD/YYYY\n"   # made-up: no match
+            "98765432 123456789 LAYA A ELMALIKI 04/12/2010\n")          # real-looking: match
+    assert _kinds_by_line(text) == [(3, "dob"), (3, "ssn")]
+
+
+def test_markdown_and_csv_tables_are_scanned():
+    md = ("| EID | SSN | Name | Date of birth |\n|---|---|---|---|\n"
+          "| 11 | 123-45-6789 | X | 2010-04-12 |\n")
+    assert _kinds_by_line(md) == [(3, "dob"), (3, "ssn")]                 # SSN not read as a date
+    csv = "eid,ssn,dob\n5,987654321,1/2/2003\n"
+    assert _kinds_by_line(csv) == [(2, "dob"), (2, "ssn")]
+
+
+def test_table_scan_stops_at_a_blank_line_and_needs_the_label():
+    text = ("EID SSN Name DOB\n11 X Y Z\n\n"
+            "Order 123456789 shipped on 04/12/2010\n")           # after the table: no label
+    assert _kinds_by_line(text) == []
+    no_label = "EID Name Joined\n98765432 LAYA 04/12/2010 123456789\n"
+    assert _kinds_by_line(no_label) == []
+    prose = "We fixed the SSN check today.\n123456789 rows were migrated on 04/12/2010\n"
+    assert _kinds_by_line(prose) == []                                     # a sentence is not a header
+
+
+def test_table_findings_are_masked_and_respect_the_allow_list():
+    import attachments as A
+    text = "SSN DOB\n123456789 04/12/2010\n"
+    found = A.scan_text(text, "story", _TABLE_KINDS, ["123456789"])
+    assert [(f.kind, f.masked) for f in found] == [("dob", "**/**/****")]
+    assert "123456789" not in " ".join(str(f) for f in A.scan_text(text, "story", _TABLE_KINDS, []))
