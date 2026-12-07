@@ -246,7 +246,7 @@ such a repo is a build change for its owners; change the setting back after it.
   --include=<file>`), in both build and unit-test mode; the baseline check runs
   `compile_command` (e.g. `npx ng build`) instead of the old suite. Coverage is
   measured on the changed files only. The test entry point itself (`src/test.ts`,
-  `zone.js/testing`) must work. See Mode C in `docs/service repo-config/config-frontend.yaml`.
+  `zone.js/testing`) must work. See Mode C in `docs/config-reference.md`.
 - **No test written** — `unit_testing` must write or change a test, or (build
   mode only) write why none is needed to `.harness/no-tests.md`; that reason goes
   into the PR. Otherwise it is sent back once, then the run halts (`no_tests`).
@@ -529,8 +529,12 @@ Flat package under `harness/`.
 
 All per-repo behaviour lives in `.harness/config.yaml` in the service repo. The
 engine, skills and instruction files are central and shared; the build command,
-quality bar and gate modes belong to the service. A fully commented
-`config.yaml.sample` with all current keys ships alongside the engine. Key
+quality bar and gate modes belong to the service. Start from
+`docs/service repo-config/config-backend.yaml` or `config-frontend.yaml`: every
+setting grouped by purpose (repo and stack, build and tests, unit tests and
+coverage, models, skills, gates, retries, other repos, attachments, contracts,
+knowledge, cost), one line each with its accepted values. The detail and the
+lessons behind the values are in `docs/config-reference.md`. Key
 settings: `test_command`, `min_coverage`, `write_exclude`, `model` /
 `phase_models` / `review_model`, `blocker_gate`, `ac_gate`, `max_phase_runs`.
 

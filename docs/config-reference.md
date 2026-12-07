@@ -1,0 +1,232 @@
+# `.harness/config.yaml` — reference
+
+The sample configs (`docs/service repo-config/config-backend.yaml`,
+`config-frontend.yaml`) keep one short comment per setting. This page holds the
+detail: what each setting controls and the lessons behind the sample values.
+Sections follow the samples' numbering. Any key left out of a repo's config
+uses the engine default (`harness/config.py`).
+
+## 1. Repo and stack
+
+- **`repo_stacks`** — drives which instruction subfolders (`backend/`,
+  `angular-frontend/`, `mobile-frontend/`) and which stack-tagged skills load.
+  Files directly under `instructions/` are cross-cutting guardrails (HIPAA,
+  logging, prompt injection) and always load. Values: `["backend"]`,
+  `["angular-frontend"]`, `["mobile-frontend"]` / `["ionic"]`,
+  `["backend","angular-frontend"]` (full stack), `[]` or `["*"]` (no filtering).
+  Validated end to end on backend repos; frontend and mobile are wired but less
+  tested.
+- **`target_module`** — the hand-written application module. BCBSM backend repos
+  are aggregators (root pom + `<svc>-application` + `<svc>-openapi-code`). Blank =
+  auto-detect the `-application` module and mark every other module as
+  generated (never edited). Set it only for a layout auto-detection gets wrong.
+  Angular repos have one project at the root: leave blank.
+- **`source_globs` / `test_globs`** — blank = preset from `repo_stacks`. Backend:
+  code `src/main/**`, tests `src/test/**`. Angular: code `src/app/**` (coding never
+  writes `*.spec.ts`), tests `src/app/**/*.spec.ts` (unit_testing writes only
+  these). Set only for unusual layouts (e.g. `projects/<lib>/src/**`).
+- **`write_exclude`** — deny wins over every phase's allowed writes. The generated
+  module(s) are added automatically; list only extra patterns.
+
+## 2. Build and tests
+
+- **`runs_build`** — the only place this is set (the caller workflow's old input
+  is not read). `true` turns on:
+  - the **baseline check**: `test_command` once on the untouched base before the
+    first AI phase. A base that does not build halts there; tests that already
+    fail are recorded and ignored at the build gate (Maven). Reused until the
+    base branch, library store or `test_command` changes;
+  - the **compile check** right after coding;
+  - the **build gate** after unit_testing, coverage and their loopbacks.
+
+  `false` = the runner cannot build the repo; the developer builds and tests
+  locally before approving, and the PR says so.
+- **`test_command`** — run by the harness, never the agent. Maven
+  `./mvnw test`, Gradle `./gradlew test`, npm `npm test`.
+  Frontend notes (dx_mycoverage-ui):
+  - Install from the public npm registry; the repo has no private packages and
+    no `.npmrc`. No `package-lock.json`, so `npm ci` cannot be used; `npm install`
+    may pick newer patch/minor versions than a developer's machine.
+    `--no-package-lock` stops a lock file being written into the PR.
+  - Use `npm install`, not `npm ci`, where packages are committed under
+    `node_modules/`: `npm ci` deletes the folder first (OP018-6418).
+  - `--legacy-peer-deps`: libraries declaring older Angular peers (primeng@17 in
+    an Angular 19 app) fail a plain install with ERESOLVE. Remove once peers
+    match or a lock file / `.npmrc` is committed.
+  - Never `ng serve`: it starts a dev server that never exits, so the build gate
+    waits until timeout and fails. Use `ng build` with the configuration the
+    serve target uses (`angular.json` → serve → configurations → development →
+    buildTarget).
+  - Mode B (build only) runs `ng build`. To also run existing specs once they
+    pass on master, append
+    `&& npx ng test --watch=false --browsers=ChromeHeadless --no-progress`.
+- **`compile_command`** — blank = derived from a plain Maven `test_command` (goal
+  `compile`); skipped for other builds unless set; `off` disables. Angular
+  type-check example: `npx tsc --noEmit -p tsconfig.app.json`.
+- **`test_scope`** — `all` = `test_command` as written; `changed` = only the spec
+  files this run wrote or changed (frontend Mode C; the baseline then runs
+  `compile_command`).
+- **`test_filter`** — narrows the suite, e.g. `-Dtest=OwnerServiceTest`. Leave
+  blank unless runs are slow.
+- **`pre_validation_command`** — a fixed, reviewed formatting goal (e.g.
+  `spring-javaformat:apply`, `npx prettier --write src/app`) run before
+  validation. Not arbitrary execution.
+
+## 3. Unit tests and coverage
+
+- **`unit_tests`** — `required` (default) or `none` for a repo with no unit-test
+  set-up. `none` skips unit_testing, turns coverage off, tells the phases not to
+  write tests and stops JUnit/Mockito rows halting the plan (README:
+  "Repos with no unit-test set-up").
+- **`skip_phases`** — only `unit_testing` may be skipped: the AI writes no tests
+  but the build gate still runs.
+- **`min_coverage`** — fraction on the changed classes (0.90 = 90%); 0 = gate off.
+  Frontend: read from the Istanbul summary; only TypeScript counts, a
+  templates/styles-only change counts as covered.
+- **`coverage_scope`** — `changed` (recommended: "did my change get tested") or
+  `global` (whole module, legacy).
+- **`coverage_command`** (Maven/JaCoCo) — produces the CSV after tests pass
+  (`jacoco:report` binds to prepare-package, which `test` never reaches). Two
+  rules for multi-module repos (BCBSM, 2026-10-22):
+  - include a lifecycle phase (`test-compile`): a bare plugin goal resolves no
+    sibling modules; `test-compile` keeps the tests' `jacoco.exec`;
+  - use the full plugin name: the `jacoco:` prefix only resolves in modules that
+    declare the plugin.
+
+  Use the JaCoCo version the build already uses. A missing report halts as an
+  environment failure (new tests cannot fix it). Single-module repos:
+  `mvn -s $MAVEN_SETTINGS jacoco:report`. Frontend: blank — coverage comes from
+  the test command (`--code-coverage --karma-config="$HARNESS_KARMA_CONFIG"`,
+  the engine's Karma config adds an Istanbul json-summary reporter; if the repo
+  adds its own `karma.conf.js`, add `{ type: 'json-summary' }` there instead).
+- **`max_coverage_retries`** — independent of other budgets, all bounded by
+  `max_phase_runs`.
+
+### Frontend modes
+
+| Mode | Settings | Precondition |
+|---|---|---|
+| **B. Build only** (sample default) | `skip_phases: ["unit_testing"]`, `min_coverage: 0`, `test_command` = install + `ng build` | none |
+| **A. Unit tests on** | `skip_phases: []`, `min_coverage: 0.90`, `test_command` = install + `npx ng test --watch=false --browsers=ChromeHeadless --no-progress --code-coverage --karma-config="$HARNESS_KARMA_CONFIG"` | existing specs pass on the base branch |
+| **C. New specs only** | `test_scope: "changed"`, `skip_phases: []`, `min_coverage: 0.80`, `test_command` as A, `compile_command` = install + `ng build` | the test entry point works (`src/test.ts`, zone.js/testing, Karma config); old specs may be broken |
+
+In Mode C put `{spec_files}` in `test_command` to choose where the `--include`
+list goes; otherwise it is appended.
+
+## 4. Unit-test mode (`unit_test:`)
+
+Read only by a run started with `mode: unit-test` (tests for existing code, no
+story; production code never changes). This block is the only place that says
+what to test. `repair_failing` (backend): tests already failing on the base are
+always triaged and listed, never changed by default; `true` lets a test the
+author marks STALE be repaired (its class goes first; the repair must pass and
+is reviewed). Karma/Jest cannot list failing tests individually, so a failing
+frontend base halts before any phase. Refused when `unit_tests: none`.
+
+## 5. Models and timeouts
+
+- Use only models the run's **model** credential can call (the list differs per
+  organisation; gpt-5.5 was not available at BCBSM). Check with
+  `harness/list_models.py` under `COPILOT_MODEL_TOKEN || github.token`. An
+  unavailable model fails the first phase with `Model "<name>" is not available`.
+- `auto` lets Copilot pick per task, billed at the chosen model's rate. Pin
+  phases that need a consistent judge.
+- **`review_model`** — set here, not in `phase_models`; should differ from the
+  coding model (same is allowed, with a warning).
+- **`phase_timeout`** — a phase cut off usually leaves no artifact, so the run
+  halts at that phase's gate and the log shows `[diag] timed out waiting…`.
+  Read-heavy phases on large repos need more.
+- **`stall_timeout`** — a request open with no event for this long is treated as
+  hung: aborted, files put back, run once more within the same timeout. Must be
+  under half the phase timeout (otherwise off for that phase).
+
+## 6. Skills and instructions
+
+- **`phase_skills`** and **`phase_file_scope`** both REPLACE the engine default
+  wholesale: list every phase. A skill must exist in the toolkit.
+  - Backend repos leave out `review-angular-code` (it would nitpick reactive
+    Java). Frontend repos leave out `analyze-service` (written for
+    microservices).
+  - An instruction file loads in a phase when its `applyTo` meets that phase's
+    scope; `applyTo: "**"` always loads. Never leave `code_review` or
+    `validation` out of `phase_file_scope`: an empty scope drops every
+    path-scoped instruction (naming, error handling, reactive, OWASP).
+  - Angular instructions use `applyTo src/app/**`, so Java `src/main/**` scopes
+    would load none of them.
+- **`manage_copilot_instructions`** — additions only; an edit removing more than
+  10% of the file is reverted.
+- **`manage_gitignore`** — adds `.harness/*`, `!.harness/config.yaml`, `audit/`,
+  `metrics/` in a marked block, and fixes a whole-folder `.harness/` line.
+
+## 7. Gates
+
+- **`blocker_gate`** — the feasibility half of the context gate. `[NEEDS
+  CLARIFICATION]` always blocks; a `(SCOPE_MISMATCH)` blocker (story belongs to
+  another repo) halts in every mode — if wrong, add `**Scope confirmed:** this
+  repository` to the story. Start advisory; move to blocking once verdicts prove
+  sound.
+- **`ac_gate`** — per-criterion verdicts from validation. Same advice.
+- **`unverifiable_handling`** — UNVERIFIABLE means no evidence, not wrong code.
+  `test_then_checklist` (recommended): "Resolve by: TEST" items go to
+  unit_testing up to `max_unverifiable_test_retries`, the rest become an unticked
+  PR checklist that `ac-checklist.yml` enforces. `checklist`: no loop.
+  `loopback`: legacy, treated like NOT_MET. Replaces `halt_on_inconclusive`.
+- **`dependency_gate`** — every story needs
+  `**Requires a new or changed contract from:** None` or the upstream repo name;
+  with a repo, attach its OpenAPI file (backend) or `src/app/store/` (Angular)
+  under `stories/<feature_id>/`.
+
+## 8. Loops and retries
+
+`max_phase_runs` is the global backstop across all loops. Each loopback is a
+full AI phase run, so keep budgets low. Environment failures (missing library,
+JVM cannot start, missing coverage report) never loop. A test that does not
+compile goes to unit_testing (`test_failure_loopback_phase`): coding may write
+only production code.
+
+## 9. Other repos
+
+Repos come from `.harness/repo_list.yaml`. The limits bound clone time and
+phase time, not tokens (README: reference repos).
+
+## 10. Story attachments and input guard
+
+- Accepted: `.png .jpg .jpeg` (`.webp .gif` if the model lists them), `.docx`
+  (converted with its images), `.pdf` (text; a scanned PDF halts — export pages
+  as PNG), `.md .txt .log .json .yaml .yml .csv .xml`. Refused: `.doc`, `.xlsx`,
+  `.pptx`, `.zip`, anything else.
+- Each phase in `attachment_phases` needs a vision model when there are images
+  (checked before the call; `auto` cannot be checked — pin one).
+- The PII scan is deterministic, before any model call; a match halts with
+  values masked. The developer also ticks `confirm_no_phi` on every run. Turn
+  the scan off only when all input is mocked. With OCR on but unavailable, the
+  run halts rather than send an unscanned image.
+
+## 11. Contract hand-off
+
+When a story changes contract files, they are published (PII-scanned) to
+`harness-metrics` under `contracts/<feature_id>/`, never into the PR. Built-in
+patterns: backend controllers, `*Request` / `*Response` / `*Dto`, the OpenAPI
+file; Angular `src/app/store/**`, `*.actions / *.reducer / *.selectors /
+*.effects / *.state.ts`, `*bridge*.ts`. `api_spec_files` not set = auto-detect
+(e.g. `<service>-openapi-code/src/main/resources/<service>.yml`); coding may
+edit those files even inside the excluded openapi module.
+
+## 12. Decisions and knowledge
+
+Answers to `[NEEDS CLARIFICATION]` given in the story on the base branch (then
+resume) are reused: each service rule is recorded in
+`docs/decisions/<feature_id>.md` and added as one line to
+`.github/copilot-instructions.md`, both shipped in the harness PR. One-off,
+story-only answers are not recorded. `decisions_dir` must stay under `docs/`.
+
+## 13. Cost metrics
+
+`sdk` reads each phase session's own usage (premium-request cost, nano-AI
+units): works on org-billed seats, unaffected by other runs. `account` reads the
+account counter before and after (account-wide, blank on org-billed seats).
+SDK units have no documented conversion to money: reconcile with the org
+billing report before quoting a figure.
+
+Removed keys: `retain_audit_branch` (run artifacts live on `harness-metrics`;
+the engine ignores the key).
