@@ -199,7 +199,12 @@ phase time, not tokens (README: reference repos).
 - Each phase in `attachment_phases` needs a vision model when there are images
   (checked before the call; `auto` cannot be checked — pin one).
 - The PII scan is deterministic, before any model call; a match halts with
-  values masked. The developer also ticks `confirm_no_phi` on every run. Turn
+  values masked. It matches formats: an SSN as `123-45-6789`, or 9 digits next
+  to an SSN label; a date next to a date-of-birth label; North American phone
+  numbers; email addresses. In a table whose header row has an SSN or
+  date-of-birth column (Markdown, CSV/TSV or space-aligned), the rows below the
+  header are scanned for that value type up to the first blank line. Member IDs
+  and names are not scanned. The developer also ticks `confirm_no_phi` on every run. Turn
   the scan off only when all input is mocked. With OCR on but unavailable, the
   run halts rather than send an unscanned image.
 
