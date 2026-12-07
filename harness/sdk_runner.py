@@ -1883,6 +1883,16 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         )
     base = base[phase.id]
 
+    # unit_tests: none (unit_tests_none.py): the repo has no unit-test set-up;
+    # this outranks the toolkit's default test constraint.
+    try:
+        import unit_tests_none as _UTNp
+        from config import HarnessConfig as _HCutn
+        if _UTNp.is_none(_HCutn.load(Path(repo_root) / ".harness", repo_root=Path(repo_root))):
+            base += _UTNp.prompt_block(phase.id)
+    except Exception:
+        pass
+
     # Baseline check (baseline.py): tests that already failed on the base branch
     # before this run changed anything. Empty unless there are some.
     try:

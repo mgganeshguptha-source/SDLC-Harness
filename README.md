@@ -205,7 +205,28 @@ coverage gate → `code_review` (of the tests) → `raise_pr`.
 - **PR** — test files only, titled `Harness unit tests: <id>`, with a measured
   before/after coverage table appended by the harness.
 - Requires `runs_build: true` (the run cannot measure coverage otherwise). In
-  this mode `skip_phases: [unit_testing]` is ignored.
+  this mode `skip_phases: [unit_testing]` is ignored. It is refused for a repo
+  set to `unit_tests: none`.
+
+### Repos with no unit-test set-up (`unit_tests: none`)
+
+Some repos have no test sources and no test libraries in their build. The
+toolkit's backend defaults still ask for JUnit 5 + Mockito tests, so the planner
+lists Mockito as a needed class and the External Classes check stops the run on
+every story. Set `unit_tests: none` in `.harness/config.yaml` for such a repo
+(`unit_tests_none.py`):
+
+- `unit_testing` is skipped and the coverage gate is off (`min_coverage` 0).
+- context, design, prompt_steps, coding and code_review are told the repo has no
+  unit-test set-up, that this overrides any default test constraint, and not to
+  write tests, test classes or test dependencies.
+- Test-framework rows (JUnit, Mockito, AssertJ, Hamcrest, Reactor Test, Spring
+  Test…) are dropped from the External Classes check before it decides to halt,
+  and logged; any other unknown class still halts.
+- The PR's Evidence says no unit tests were written because of this setting.
+
+Default `unit_tests: required` keeps today's behaviour. Adding a test set-up to
+such a repo is a build change for its owners; change the setting back after it.
 - **Tests that already fail on the base branch** (Maven; see the baseline check)
   are never changed by default. The test author triages each one that belongs
   to a class in the batch — `STALE` (the expectation is out of date), `DEFECT`
@@ -471,6 +492,7 @@ Flat package under `harness/`.
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
 | `repo_purpose.py` | Repo-purpose workflow: clones up to 3 repos, extracts facts from their code, asks Copilot for one `repo_list.yaml` purpose line each; job summary only |
+| `unit_tests_none.py` | `unit_tests: none`: repo with no unit-test set-up — skips unit_testing and coverage, prompt override, drops test-framework rows from the External Classes halt, PR note |
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase (build) or bug_analysis phase (analysis) asks for it, read-only, for that phase only; limit per run from `reference_repos_max` / `reference_repos_max_analysis` |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |

@@ -914,6 +914,15 @@ class StateMachine:
                 # External classes: same stage, same reason. Finding a missing
                 # dependency in coding costs a full phase (OP018-6434).
                 _ext = check_external(_pf, log=self.log)
+                # unit_tests: none — test-framework classes are never a reason
+                # to stop a repo that writes no tests (unit_tests_none.py).
+                import unit_tests_none as _UTN
+                if _ext and _UTN.is_none(_cfgp):
+                    _ext, _drop = _UTN.split_external(_ext)
+                    if _drop:
+                        self.log("  [harness] unit_tests: none — ignored test-framework "
+                                 "row(s) in External Classes: "
+                                 + ", ".join(c.name for c in _drop))
                 _ev = ""
                 if _ext:
                     # The table is the planning model's judgement and it reads

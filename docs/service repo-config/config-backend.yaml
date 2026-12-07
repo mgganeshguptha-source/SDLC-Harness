@@ -61,6 +61,10 @@ pre_validation_command: ""
 # Minimum line coverage on the CHANGED classes, as a fraction (0.90 = 90%).
 # 0 (or 0.0) => coverage gate disabled entirely.
 min_coverage: 0.90
+# Repo with NO unit-test set-up (no test sources, no JUnit/Mockito in the build)?
+# Set unit_tests: none — skips unit_testing, turns coverage off, tells the
+# phases not to write tests, and stops JUnit/Mockito from halting the plan.
+unit_tests: required
 
 # What the coverage figure is measured over:
 #   "changed" => only the classes the coding phase wrote this run

@@ -61,6 +61,11 @@ repo_stacks: ["backend"]                # filters instruction files AND skills
 # test_globs: []
 # Skip the AI unit_testing phase (its build gate still runs). Only unit_testing.
 # skip_phases: []
+# A repo with NO unit-test set-up (no test sources, no test libraries):
+# "none" skips unit_testing, turns coverage off, tells planning/coding/review
+# not to write tests, and stops JUnit/Mockito rows from halting the plan as
+# missing classes. Default "required".
+# unit_tests: required
 # Coverage report: auto (jacoco for backend, istanbul for frontend) | jacoco | istanbul
 # coverage_format: auto
 # coverage_json: ""                       # Istanbul coverage-summary.json; blank = search coverage/

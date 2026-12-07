@@ -141,8 +141,16 @@ def _init_unit_test(args, repo: Path, hd: Path) -> None:
     import os
     from datetime import datetime, timezone
     import unit_test_mode as UT
+    import unit_tests_none as UTN
     from config import HarnessConfig
     from story_source import story_hash
+    if UTN.is_none(HarnessConfig.load(hd, repo_root=repo)):
+        msg = ("this repo is set to unit_tests: none in .harness/config.yaml (no "
+               "unit-test set-up), and unit-test mode only writes tests. Add a test "
+               "set-up and change the setting first.")
+        print(f"::error title=Unit-test mode::{msg}")
+        print(f"  [harness] HALTED before any build or model call: {msg}")
+        sys.exit(1)
     requested = (getattr(args, "test_targets", None) or "").strip()
     problem, files, note = UT.init_problem(repo, hd, requested)
     if note:
