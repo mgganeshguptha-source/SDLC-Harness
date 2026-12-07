@@ -2136,10 +2136,34 @@ class StateMachine:
                          "is inside the release PRs")
         else:
             self.log("  [release-scope] no release PRs in the bug report — not checked")
+        # ---- CONTRACT DEPENDENCIES, per repo ----
+        # A fix in several repos needs a contract requirement for each: the
+        # bug report's single line cannot be right for a provider and its
+        # consumer. Every fix repo must have a filled row, or nothing is
+        # published.
+        _crow = AN.contract_rows(_text, _this)
+        _cprob2 = AN.contract_problems(_crow, _res["repos"])
+        if _cprob2:
+            run.completed_phases = [p for p in run.completed_phases if p != phase.id]
+            self.log("  ! ANALYSIS INCOMPLETE — " + "; ".join(_cprob2) + ". The document "
+                     "was NOT published. Re-run with resume=true; the analysis phase "
+                     "runs again.")
+            run.status = "halted"
+            run.halt_gate = HG.ARTIFACT_MISSING
+            run.halt_detail = ("analysis: " + "; ".join(_cprob2))[:200]
+            run.save(self.harness_dir)
+            return True
+        _per_repo = None
+        if len(_res["repos"]) > 1:
+            _have = {RS.short(r): v for r, v in (_crow or {}).items()}
+            _per_repo = {r: _have[RS.short(r)] for r in _res["repos"]}
+            for r, v in _per_repo.items():
+                self.log(f"  [dependencies] {r} requires a new or changed contract from: {v}")
         try:
             cfg = _HCan.load(self.harness_dir)
             rel = AN.publish(self.repo_root, cfg, run,
-                             scope_block=RS.block(_scope, _res))
+                             scope_block=RS.block(_scope, _res),
+                             per_repo_contracts=_per_repo)
             AN.write_pr_body(self.repo_root, run, rel,
                              scope_lines=RS.pr_body_lines(_scope, _res)
                              + self._analysis_test_setup_line(run, _res, _text))
@@ -2170,7 +2194,20 @@ class StateMachine:
             cfg = _HCdg.load(self.harness_dir)
             if not getattr(cfg, "dependency_gate", True):
                 return False
-            res = HO.check_dependencies(self.repo_root, cfg, run.feature_id, run.story)
+            _story_dep = run.story
+            # A build from an approved analysis that spans several repos: use
+            # this repo's own row (analysis.contract_for). No row for this
+            # repo: the fix-location check before context stops the run.
+            _sp = (getattr(run, "story_path", None) or "").lower()
+            if (getattr(run, "mode", None) or "build") == "build" and _sp.endswith("-analysis.md"):
+                import analysis as _ANd
+                import release_scope as _RSd
+                _own = _ANd.contract_for(run.story or "", _RSd.this_repository(self.repo_root))
+                if _own == "":
+                    return False
+                if _own is not None:
+                    _story_dep = (f"**{HO.LINE_LABEL}:** {_own}\n\n" + (run.story or ""))
+            res = HO.check_dependencies(self.repo_root, cfg, run.feature_id, _story_dep)
         except Exception as e:
             res = HO.DepResult(ok=False, gate=HG.DEPENDENCIES_MISSING,
                                problems=[f"the dependency check could not run ({e})"])

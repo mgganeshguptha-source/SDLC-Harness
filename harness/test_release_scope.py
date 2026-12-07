@@ -77,6 +77,10 @@ MULTI_TABLE = (
     "| other-org/mobile-app | `src/app/owner.service.ts` | edit | maps the name |\n"
     "| mobile-app | `src/app/name.pipe.ts` | edit | the pipe drops the last name |\n"
     "| other-org/shared-lib | `src/Names.java` | edit | null handling |\n"
+    "\n### Contract dependencies\n\n"
+    "| Repository | Requires a new or changed contract from |\n|---|---|\n"
+    "| other-org/shared-lib | None |\n"
+    "| mobile-app | other-org/shared-lib |\n"
 )
 
 
@@ -835,6 +839,77 @@ def test_build_prompt_falls_back_to_the_recommended_option():
         p = build_task_prompt(phase_by_id("context"), run, repo)
         assert "the recommended option in its 'Fix options' section" in p
         assert "build only that option" in p
+
+
+# ------------------------------------------ contract dependencies, per repo
+def test_multi_repo_analysis_records_a_contract_line_per_repo():
+    run, repo, hd, ex = _drive(_doc(MULTI_TABLE), STORY_PRS)
+    assert run.status == "done", (run.status, run.halt_detail)
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    assert AN.contract_for(pub, "other-org/mobile-app") == "other-org/shared-lib"
+    assert AN.contract_for(pub, "shared-lib") == "None"
+    assert AN.contract_for(pub, "acme/member-portal") == ""         # not a fix repo
+    assert "- `other-org/mobile-app` requires a new or changed contract from: **other-org/shared-lib**" in pub
+    import handoff as HO
+    # The bug report's single line is not carried into a multi-repo document.
+    blk = pub[pub.index(AN.LINES_BEGIN):pub.index(AN.LINES_END)]
+    assert HO._LINE_RX.search(blk) is None
+
+
+def test_multi_repo_analysis_without_a_row_per_repo_is_not_published():
+    table = MULTI_TABLE.replace("| other-org/shared-lib | None |\n", "")
+    run, repo, hd, ex = _drive(_doc(table), STORY_PRS)
+    assert run.status == "halted" and run.halt_gate == HG.ARTIFACT_MISSING
+    assert "other-org/shared-lib" in run.halt_detail
+    placeholder = MULTI_TABLE.replace("| other-org/shared-lib | None |",
+                                      "| other-org/shared-lib | <None or owner/name> |")
+    run, repo, hd, ex = _drive(_doc(placeholder), STORY_PRS)
+    assert run.status == "halted" and "shared-lib" in run.halt_detail
+
+
+def test_single_repo_analysis_keeps_the_bug_report_line():
+    run, repo, hd, ex = _drive(_doc(FILES_TABLE), STORY_PRS)
+    pub = (repo / run.analysis_doc).read_text(encoding="utf-8")
+    import handoff as HO
+    assert HO.parse_requirement(pub).status == "none"
+    assert AN.contract_for(pub, "acme/member-portal") is None
+
+
+def test_build_dependency_gate_uses_its_own_row():
+    from phases import phase_by_id
+    run0, repo0, hd0, ex0 = _drive(_doc(MULTI_TABLE), STORY_PRS)
+    pub = (repo0 / run0.analysis_doc).read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        logs = []
+        sm = StateMachine(ScriptedExecutor(""), hd, repo_root=repo, log=logs.append)
+        rel = AN.doc_rel(HarnessConfig(), "PC-9")
+        # Provider: None -> passes.
+        os.environ["GITHUB_REPOSITORY"] = "other-org/shared-lib"
+        run = RunState(feature_id="PC-9", story=pub, current_phase="context", story_path=rel)
+        assert sm._dependency_gate(run, phase_by_id("context")) is False
+        assert any("from: None" in str(x) for x in logs)
+        # Consumer: needs the provider's contract attached -> stops without it.
+        os.environ["GITHUB_REPOSITORY"] = "other-org/mobile-app"
+        run = RunState(feature_id="PC-9", story=pub, current_phase="context", story_path=rel)
+        assert sm._dependency_gate(run, phase_by_id("context")) is True
+        assert "shared-lib" in (run.last_feedback or "")
+        # A repo with no row: left to the fix-location check.
+        os.environ["GITHUB_REPOSITORY"] = "acme/member-portal"
+        run = RunState(feature_id="PC-9", story=pub, current_phase="context", story_path=rel)
+        assert sm._dependency_gate(run, phase_by_id("context")) is False
+    os.environ.pop("GITHUB_REPOSITORY", None)
+
+
+def test_analysis_prompt_asks_for_the_contract_table():
+    from sdk_runner import _phase_instruction as build_task_prompt
+    from phases import phase_by_id
+    with tempfile.TemporaryDirectory() as d:
+        repo, hd = _setup(d)
+        run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="bug_analysis",
+                       mode="analysis")
+        p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
+        assert "'### Contract dependencies'" in p
 
 
 if __name__ == "__main__":
