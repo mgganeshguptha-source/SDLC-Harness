@@ -134,6 +134,17 @@ any application file the run changed that is neither in the approved analysis fo
 this repo nor in the release PRs' files ("Outside the release, not in the
 approved analysis"), for the reviewer; it never stops the run.
 
+**Fix in several repos.** Copy the same, unedited document into each repo's
+`stories/<feature_id>/<feature_id>-analysis.md` and run one build per repo,
+provider first; merge each before building the next. The contract requirement
+differs per repo (a consumer needs its provider's changed contract), so such a
+document must carry a *Contract dependencies* table (one row per fix repo:
+`None` or the provider's `owner/name`); the analysis is not published without a
+filled row for every fix repo. The harness writes the rows under the stamp, and
+each build run's dependency check uses its own repo's row — a consumer then needs
+the provider's contract files attached under `stories/<feature_id>/`, as for
+any contract hand-off. A single-repo document keeps the bug report's line.
+
 Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory
 contract line and `.harness/repo_list.yaml` apply as in build mode.
