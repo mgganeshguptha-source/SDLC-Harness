@@ -185,6 +185,14 @@ JVM cannot start, missing coverage report) never loop. A test that does not
 compile goes to unit_testing (`test_failure_loopback_phase`): coding may write
 only production code.
 
+- **`discard_code_on_resume`** (default `true`) — on a resume of a run that
+  reached coding, the code is discarded and redone from the approved plan on a
+  tree rebuilt from the base branch tip; the old working branch is kept as
+  `harness-wip-backup/<feature_id>`. Set `false` to keep the code and resume at a
+  later phase with `start_phase` (e.g. unit_testing); a phase after coding is
+  refused while this is `true`. Read from the base branch on every resume, so
+  change it there, never on `harness-wip/<feature_id>`.
+
 ## 9. Other repos
 
 Repos come from `.harness/repo_list.yaml`. The limits bound clone time and

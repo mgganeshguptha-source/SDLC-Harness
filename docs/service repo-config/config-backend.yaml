@@ -106,6 +106,7 @@ max_unverifiable_test_retries: 1         # TEST-resolvable criteria sent to unit
 test_failure_loopback_phase: "unit_testing"   # where a test that does not compile goes
 max_build_test_fix_retries: 2            # red build / failing tests loopbacks (environment failures never loop)
 max_compile_fix_retries: 2               # compile-check failures back to coding
+discard_code_on_resume: true             # resume of a run that reached coding: redo the code from the plan (false = keep it; set on the base branch)
 
 # ----------------------------------------------------------- 9. Other repos (.harness/repo_list.yaml)
 reference_repos_max: 3                   # repos a build run may clone (context)
