@@ -1304,6 +1304,14 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
                                                    unittest_dossier)
         code_review_task = _UTp.review_task(run, rr, review_dossier, src_main, src_test)
 
+    # Build mode: the coverage target and where coverage starts (coverage_start.py).
+    if not _ut_mode:
+        try:
+            import coverage_start as _CSp
+            unit_testing_task += _CSp.prompt_block(run)
+        except Exception as _e:
+            print(f"  [coverage-start] prompt note skipped ({type(_e).__name__})")
+
     # Test resources for API payloads: mocked only (handoff / Swagger standard).
     if not _ut_mode:
         unit_testing_task += (
