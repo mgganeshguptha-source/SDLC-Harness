@@ -315,10 +315,12 @@ def cmd_autorun(args):
     else:
         try:
             from config import HarnessConfig as _HCc
-            _npc = float(getattr(_HCc.load(_harness_dir(repo)), "nano_aiu_per_credit", 1e9))
+            _cc = _HCc.load(_harness_dir(repo))
+            _npc = float(getattr(_cc, "nano_aiu_per_credit", 1e9))
+            _usd = float(getattr(_cc, "usd_per_ai_credit", 0.01))
         except Exception:
-            _npc = 1e9
-        _report_sdk_cost(run, _npc)
+            _npc, _usd = 1e9, 0.01
+        _report_sdk_cost(run, _npc, _usd)
 
     # Persist the actual credit delta onto the state so the metrics record can
     # carry it — it is computed here and nowhere else.
@@ -345,34 +347,51 @@ def _fmt_num(v, spec):
     return format(v, spec) if isinstance(v, (int, float)) else "--"
 
 
-def _credit_estimate_lines(this_run_nano, all_runs_nano, nano_per_credit) -> list:
-    """The ESTIMATED AI-credit figure, printed loudly so it is not missed and
-    labelled so it is not mistaken for a billed amount. The conversion
-    (nano_aiu_per_credit, default 1,000,000,000 nano-AIU = 1 AI credit) is an
-    assumption taken from sample runs, not a documented GitHub rate. [] when the
-    SDK reported no nano-AIU or the rate is unusable."""
+def _credit_estimate_lines(this_run_nano, all_runs_nano, nano_per_credit,
+                           usd_per_credit: float = 0.01) -> list:
+    """The ESTIMATED AI-credit and USD figures, printed loudly so they are not
+    missed and labelled so they are not mistaken for a billed amount.
+    nano-AIU -> credits (nano_aiu_per_credit, default 1,000,000,000) is an
+    assumption taken from sample runs, not a documented GitHub rate. Credits ->
+    USD (usd_per_ai_credit, default 0.01) is GitHub's published rate
+    (1 AI credit = $0.01 USD). [] when the SDK reported no nano-AIU or the
+    credit rate is unusable; the USD figure is left out when its rate is <= 0."""
     try:
         npc = float(nano_per_credit)
     except (TypeError, ValueError):
         return []
     if npc <= 0 or not isinstance(this_run_nano, (int, float)):
         return []
+    try:
+        usd = float(usd_per_credit)
+    except (TypeError, ValueError):
+        usd = 0.0
+
+    def _amount(nano):
+        credits = nano / npc
+        return (f"{credits:,.2f}  AI credits  (~${credits * usd:,.2f} USD)" if usd > 0
+                else f"{credits:,.2f}  AI credits")
+
     bar = "  " + "*" * 74
     out = ["", bar,
-           f"  ***  ESTIMATED AI CREDITS THIS RUN:  {this_run_nano / npc:,.2f}  AI credits"]
+           f"  ***  ESTIMATED AI CREDITS THIS RUN:  {_amount(this_run_nano)}"]
     if isinstance(all_runs_nano, (int, float)) and all_runs_nano > this_run_nano:
-        out.append(f"  ***  ESTIMATED AI CREDITS, ALL RUNS OF THIS FEATURE (incl. resumes):  "
-                   f"{all_runs_nano / npc:,.2f}")
+        out.append(f"  ***  ESTIMATED, ALL RUNS OF THIS FEATURE (incl. resumes):  "
+                   f"{_amount(all_runs_nano)}")
     out += [bar,
             f"  ESTIMATE ONLY. Assumes {npc:,.0f} nano-AIU = 1 AI credit, a rate inferred",
-            "  from the sample runs seen so far - GitHub does not document it. Validate",
-            "  against the organization's Copilot usage / billing report before quoting.",
-            "  Change the rate with nano_aiu_per_credit in .harness/config.yaml.",
+            "  from the sample runs seen so far - GitHub does not document it."]
+    if usd > 0:
+        out.append(f"  USD at ${usd:g} per AI credit (GitHub's published rate: 1 AI credit = $0.01).")
+    out += ["  Covers this run's model usage only, before any included monthly allowance.",
+            "  Validate against the organization's Copilot usage / billing report before",
+            "  quoting. Rates: nano_aiu_per_credit, usd_per_ai_credit in .harness/config.yaml.",
             ""]
     return out
 
 
-def _report_sdk_cost(run: RunState, nano_per_credit: float = 1e9):
+def _report_sdk_cost(run: RunState, nano_per_credit: float = 1e9,
+                     usd_per_credit: float = 0.01):
     """Print this run's usage and cost as reported by the Copilot SDK.
 
     One row per phase ATTEMPT, so a loopback shows as a repeated phase — that is
@@ -420,7 +439,8 @@ def _report_sdk_cost(run: RunState, nano_per_credit: float = 1e9):
               f"{_fmt_num(run.total_premium_cost, '.4f'):>10}"
               f"{_fmt_num(run.total_nano_aiu, ',.0f'):>16}")
 
-    for _ln in _credit_estimate_lines(t.get("nano_aiu"), run.total_nano_aiu, nano_per_credit):
+    for _ln in _credit_estimate_lines(t.get("nano_aiu"), run.total_nano_aiu,
+                                      nano_per_credit, usd_per_credit):
         print(_ln)
 
     if run.model_usage:
@@ -435,8 +455,8 @@ def _report_sdk_cost(run: RunState, nano_per_credit: float = 1e9):
           f"(session_metrics = SDK session.usage.getMetrics; event_sum = per-call "
           f"fallback; mixed = both)")
     print("  Units are the SDK's own: premium-request cost (multipliers applied) and")
-    print("  nano-AI units. GitHub bills in AI credits and documents no conversion;")
-    print("  the AI-credit figure above is an ESTIMATE (nano_aiu_per_credit), not a")
+    print("  nano-AI units. GitHub bills in AI credits and documents no nano-AIU")
+    print("  conversion; the AI-credit / USD figure above is an ESTIMATE, not a")
     print("  billed amount — reconcile against the organization billing report before")
     print("  quoting a cost. '--' means not reported, not zero.")
     print("  Note: the SDK's usage APIs are marked experimental in the pinned version.")

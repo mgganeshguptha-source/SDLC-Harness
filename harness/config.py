@@ -644,6 +644,10 @@ class HarnessConfig:
     # no conversion). 1,000,000,000 is an assumption from sample runs - validate
     # it against the organization's Copilot usage report. 0 = no estimate.
     nano_aiu_per_credit: float = 1_000_000_000.0
+    # USD per AI credit for the same log estimate. 0.01 is GitHub's published
+    # rate (1 AI credit = $0.01 USD); change it if the organization's contract
+    # differs. 0 = show credits only.
+    usd_per_ai_credit: float = 0.01
 
     # ---- service knowledge: how answers from earlier stories are reused ----
     # The service repo's own .github/copilot-instructions.md, inlined in every
@@ -819,6 +823,7 @@ class HarnessConfig:
             retain_audit_branch=bool(data.get("retain_audit_branch", cls.retain_audit_branch)),
             credit_settle_seconds=int(data.get("credit_settle_seconds", cls.credit_settle_seconds)),
             nano_aiu_per_credit=float(data.get("nano_aiu_per_credit", cls.nano_aiu_per_credit)),
+            usd_per_ai_credit=float(data.get("usd_per_ai_credit", cls.usd_per_ai_credit)),
             load_copilot_instructions=bool(data.get("load_copilot_instructions",
                                                     cls.load_copilot_instructions)),
             knowledge_paths=(data.get("knowledge_paths")

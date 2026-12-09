@@ -96,6 +96,7 @@ credit_settle_seconds: 30               # used ONLY when credit_source: account
 # 1,000,000,000 nano-AIU = 1 AI credit is an assumption from sample runs, not a
 # documented GitHub rate - validate against the Copilot usage report. 0 = off.
 nano_aiu_per_credit: 1000000000
+usd_per_ai_credit: 0.01                  # GitHub published rate: 1 AI credit = $0.01 USD; 0 = credits only
 
 # ---------------------------------------------------------------- context gate
 # Clarifications ALWAYS block, in every mode. This controls only the feasibility half.

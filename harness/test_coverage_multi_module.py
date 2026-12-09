@@ -78,14 +78,21 @@ def test_missing_class_has_its_own_hint():
 def test_credit_estimate_default_rate():
     lines = RUN._credit_estimate_lines(758_423_570_000, 758_423_570_000, 1e9)
     text = "\n".join(lines)
-    assert "ESTIMATED AI CREDITS THIS RUN:  758.42" in text
+    assert "ESTIMATED AI CREDITS THIS RUN:  758.42  AI credits  (~$7.58 USD)" in text
+    assert "1 AI credit = $0.01" in text
     assert "ESTIMATE ONLY" in text and "billing report" in text
     assert "ALL RUNS" not in text                     # same as this run: not repeated
 
 
 def test_credit_estimate_shows_all_runs_after_resume():
     text = "\n".join(RUN._credit_estimate_lines(2e9, 5e9, 1e9))
-    assert "THIS RUN:  2.00" in text and "incl. resumes):  5.00" in text
+    assert "THIS RUN:  2.00  AI credits  (~$0.02 USD)" in text
+    assert "incl. resumes):  5.00  AI credits  (~$0.05 USD)" in text
+
+
+def test_usd_rate_zero_shows_credits_only():
+    text = "\n".join(RUN._credit_estimate_lines(2e9, 2e9, 1e9, 0))
+    assert "THIS RUN:  2.00  AI credits" in text and "USD" not in text.split("\n")[2]
 
 
 def test_no_estimate_without_nano_aiu_or_with_rate_zero():
@@ -99,3 +106,4 @@ def test_rate_is_configurable(tmp_path):
     (hd / "config.yaml").write_text("nano_aiu_per_credit: 500000000\n")
     assert HarnessConfig.load(hd).nano_aiu_per_credit == 5e8
     assert HarnessConfig.load(tmp_path / "none").nano_aiu_per_credit == 1e9
+    assert HarnessConfig.load(tmp_path / "none").usd_per_ai_credit == 0.01
