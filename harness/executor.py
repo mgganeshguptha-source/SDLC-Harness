@@ -43,6 +43,13 @@ class AgentResult:
     usage_metrics: dict = field(default_factory=dict)
 
 
+# Per-model usage summed across a run. cache_read / cache_write are kept per
+# model so a run's SDK nano-AIU can be checked against GitHub's per-token prices
+# (input, cached input and cache write are priced differently).
+_MODEL_USAGE_KEYS = ("requests", "input", "output", "cache_read", "cache_write",
+                     "premium_cost", "nano_aiu")
+
+
 def _accumulate_usage_metrics(run: RunState, um: dict) -> None:
     """Add one phase attempt's SDK-reported cost to the run-level totals.
 
@@ -58,13 +65,14 @@ def _accumulate_usage_metrics(run: RunState, um: dict) -> None:
     if na is not None:
         run.total_nano_aiu = (run.total_nano_aiu or 0.0) + float(na)
     for mid, m in (um.get("models") or {}).items():
-        agg = run.model_usage.setdefault(mid, {
-            "requests": 0, "input": 0, "output": 0,
-            "premium_cost": 0.0, "nano_aiu": 0.0})
-        for k in agg:
+        agg = run.model_usage.setdefault(mid, {})
+        # Fixed key list, not the keys already in `agg`: a model_usage entry
+        # loaded from an older run-state.json has no cache_read / cache_write,
+        # and those must still be added from this attempt on.
+        for k in _MODEL_USAGE_KEYS:
             v = m.get(k)
             if isinstance(v, (int, float)):
-                agg[k] = agg[k] + v
+                agg[k] = (agg.get(k) or 0) + v
     src = um.get("source")
     if src and src != "none":
         # One source for the whole run is the normal case; "mixed" flags a run

@@ -80,7 +80,10 @@ from pathlib import Path
 # (analysis mode, release_scope.py) and the release_scope halt gate.
 # v14: loopback_unit_test_review (build mode, unit_test_review.py) and the
 # unit_test_review halt gate.
-SCHEMA_VERSION = 14
+# v15: per-model cache tokens — usage_<model>_cache_read / usage_<model>_cache_write
+# — and the run-level tokens_cache_write. Lets a run's nano-AIU be checked per
+# model against GitHub's per-token prices. cache_read is part of input, not extra.
+SCHEMA_VERSION = 15
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -227,6 +230,7 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         "tokens_input": t["input"],
         "tokens_output": t["output"],
         "tokens_cache_read": t["cache_read"],
+        "tokens_cache_write": t["cache_write"],
         "tokens_total_all_runs": (cumulative.get("input", 0) or 0)
                                  + (cumulative.get("output", 0) or 0),
     }
@@ -291,7 +295,8 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
     rec["models_used"] = ",".join(sorted(_mu)) or None
     for mid, m in _mu.items():
         key = _SAFE.sub("_", str(mid))
-        for metric in ("requests", "input", "output", "premium_cost", "nano_aiu"):
+        for metric in ("requests", "input", "output", "cache_read", "cache_write",
+                       "premium_cost", "nano_aiu"):
             v = m.get(metric)
             if isinstance(v, (int, float)):
                 rec[f"usage_{key}_{metric}"] = v

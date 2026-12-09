@@ -183,6 +183,7 @@ def _usage_metrics_from_session(res) -> dict:
             "input": getattr(use, "input_tokens", None),
             "output": getattr(use, "output_tokens", None),
             "cache_read": getattr(use, "cache_read_tokens", None),
+            "cache_write": getattr(use, "cache_write_tokens", None),
             "reasoning": getattr(use, "reasoning_tokens", None),
         }
     return {
@@ -2459,13 +2460,15 @@ class SdkAgentRunner:
                                 _m = str(getattr(d, "model", None) or "unknown")
                                 pm = per_model.setdefault(_m, {
                                     "requests": 0, "premium_cost": 0.0, "nano_aiu": 0.0,
-                                    "input": 0, "output": 0, "cache_read": 0, "reasoning": 0})
+                                    "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+                                    "reasoning": 0})
                                 pm["requests"] += 1
                                 pm["premium_cost"] += float(_c or 0)
                                 pm["nano_aiu"] += float(_n or 0)
                                 pm["input"] += getattr(d, "input_tokens", 0) or 0
                                 pm["output"] += getattr(d, "output_tokens", 0) or 0
                                 pm["cache_read"] += getattr(d, "cache_read_tokens", 0) or 0
+                                pm["cache_write"] += getattr(d, "cache_write_tokens", 0) or 0
                                 pm["reasoning"] += getattr(d, "reasoning_tokens", 0) or 0
                             except Exception:
                                 pass
