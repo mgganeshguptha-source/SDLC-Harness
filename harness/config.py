@@ -639,6 +639,11 @@ class HarnessConfig:
     # too), so 30s across nine phases adds ~4.5 min of pure waiting. Lower it, or
     # set 0, on repos where fast runs matter more than per-phase credit precision.
     credit_settle_seconds: int = 30
+    # nano-AIU per AI credit, used ONLY to print an ESTIMATED AI-credit figure in
+    # the run log (the SDK reports nano-AIU; GitHub bills AI credits and documents
+    # no conversion). 1,000,000,000 is an assumption from sample runs - validate
+    # it against the organization's Copilot usage report. 0 = no estimate.
+    nano_aiu_per_credit: float = 1_000_000_000.0
 
     # ---- service knowledge: how answers from earlier stories are reused ----
     # The service repo's own .github/copilot-instructions.md, inlined in every
@@ -813,6 +818,7 @@ class HarnessConfig:
                            else cls().write_exclude),
             retain_audit_branch=bool(data.get("retain_audit_branch", cls.retain_audit_branch)),
             credit_settle_seconds=int(data.get("credit_settle_seconds", cls.credit_settle_seconds)),
+            nano_aiu_per_credit=float(data.get("nano_aiu_per_credit", cls.nano_aiu_per_credit)),
             load_copilot_instructions=bool(data.get("load_copilot_instructions",
                                                     cls.load_copilot_instructions)),
             knowledge_paths=(data.get("knowledge_paths")
@@ -1106,6 +1112,33 @@ class HarnessConfig:
             return sorted(matches, key=_rank)[0]
 
         return None
+
+    def coverage_csv_candidates(self, repo_root: Path) -> list:
+        """Every JaCoCo CSV the changed-class coverage gate may read: the one
+        resolved_coverage_csv() picks first, then every other file with the same
+        name in the repo (shallowest first; build output under node_modules or
+        .git ignored). A multi-module build - Gradle especially, where there is no
+        root pom to name the modules - writes one report per module, and the
+        changed class sits in only one of them. Reading only the first match read
+        mpa-common's report for a change in mpa-data (OP014-41576, 2026-12-09)."""
+        first = self.resolved_coverage_csv(repo_root)
+        if first is None:
+            return []
+        out = [first]
+        try:
+            more = [p for p in repo_root.rglob(Path(self.coverage_csv).name)
+                    if p.is_file() and not ({"node_modules", ".git"} & set(p.parts))]
+        except Exception:
+            more = []
+        def _depth(p: Path):
+            try:
+                return (len(p.relative_to(repo_root).parts), str(p))
+            except Exception:
+                return (99, str(p))
+        for p in sorted(more, key=_depth):
+            if all(p.resolve() != q.resolve() for q in out):
+                out.append(p)
+        return out
 
     @staticmethod
     def _pom_modules(repo_root: Path) -> list:

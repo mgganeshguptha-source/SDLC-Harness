@@ -144,3 +144,7 @@ knowledge_max_chars: 40000
 # ----------------------------------------------------------- 13. Cost metrics
 credit_source: sdk                       # sdk (per-session, recommended) | account (account counter)
 credit_settle_seconds: 30                # account only
+# ESTIMATED AI credits printed in the run log = SDK nano-AIU / this rate.
+# 1,000,000,000 nano-AIU = 1 AI credit is an assumption from sample runs, not a
+# documented GitHub rate - validate against the Copilot usage report. 0 = off.
+nano_aiu_per_credit: 1000000000
