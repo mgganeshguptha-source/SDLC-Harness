@@ -134,6 +134,45 @@ def _parse_changed_coverage(csv_path: Path, metric: str,
         return (None, 0, 0, [])
 
 
+def _parse_changed_coverage_multi(csv_paths: list, metric: str,
+                                  changed_files: list) -> tuple:
+    """_parse_changed_coverage over several JaCoCo CSVs (one per module). Each
+    class is counted once, from the first report that has it. Returns
+    (percent | None, covered, missed, measured, missing_classes, reports_used).
+    missing_classes are changed classes found in no report."""
+    wanted = {k for k in (_java_file_to_class_key(f) for f in changed_files or []) if k}
+    covered = missed = 0
+    measured, used, seen, found = [], [], set(), set()
+    try:
+        import csv as _csv
+        for path in csv_paths or []:
+            if not Path(path).exists():
+                continue
+            hit = False
+            with Path(path).open(encoding="utf-8") as fh:
+                for row in _csv.DictReader(fh):
+                    pkg, cls = row.get("PACKAGE", ""), row.get("CLASS", "")
+                    top = cls.split("$", 1)[0].split(".", 1)[0]
+                    label = f"{pkg}.{cls}"
+                    if (pkg, top) in wanted and label not in seen:
+                        seen.add(label)
+                        hit = True
+                        missed += int(row[f"{metric}_MISSED"])
+                        covered += int(row[f"{metric}_COVERED"])
+                        measured.append(label)
+                        found.add((pkg, top))
+            if hit:
+                used.append(path)
+    except Exception:
+        return (None, 0, 0, [], sorted(f"{p}.{c}" for p, c in wanted), [])
+    missing = sorted(f"{p}.{c}" for p, c in wanted - found)
+    if not measured:
+        return (None, 0, 0, [], missing, [])
+    total = covered + missed
+    pct = 100.0 if total == 0 else 100.0 * covered / total
+    return (pct, covered, missed, measured, missing, used)
+
+
 _ISTANBUL_METRIC = {"LINE": "lines", "BRANCH": "branches",
                     "METHOD": "functions", "INSTRUCTION": "statements"}
 
@@ -605,6 +644,16 @@ _HINTS = {
         "           jacoco:report'), then resume from unit_testing. Angular: run the\n"
         "           tests with --code-coverage and a json-summary reporter, or set\n"
         "           min_coverage: 0."),
+    "coverage_class_missing": (
+        "The build and tests passed and a coverage report exists, but the\n"
+        "           changed class is in none of the coverage reports read, so its\n"
+        "           coverage cannot be measured. New tests cannot fix this. Check\n"
+        "           that the coverage command writes a report for the module that\n"
+        "           holds the changed class (Gradle: every subproject with\n"
+        "           build/jacoco/test.exec), or set coverage_csv in the service's\n"
+        "           .harness/config.yaml to that module's report path from the repo\n"
+        "           root. Then resume from unit_testing with\n"
+        "           discard_code_on_resume: false."),
     "npm_peer_conflict": (
         "npm refused to install: a package's declared peer dependencies do not\n"
         "           match the versions in package.json (npm ERESOLVE). The code was\n"
@@ -1306,8 +1355,45 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
             # PER-CHANGE coverage: only the classes the coding phase wrote this run.
             log(f"  [harness] coverage scope: changed classes = "
                 f"{changed_files if changed_files else '(none recorded)'}")
-            cov_pct, cov_covered, cov_missed, cov_measured = _parse_changed_coverage(
-                csv_path, cfg.coverage_metric, changed_files or [])
+            # A multi-module build writes one report per module and the changed
+            # class is in only one of them: read them all (OP014-41576).
+            try:
+                _csvs = cfg.coverage_csv_candidates(repo_root) or [csv_path]
+            except Exception:
+                _csvs = [csv_path]
+            (cov_pct, cov_covered, cov_missed, cov_measured,
+             cov_missing, cov_used) = _parse_changed_coverage_multi(
+                _csvs, cfg.coverage_metric, changed_files or [])
+            if len(_csvs) > 1:
+                def _rel(p):
+                    try:
+                        return str(Path(p).relative_to(repo_root))
+                    except Exception:
+                        return str(p)
+                log(f"  [harness] coverage reports read: {len(_csvs)}; changed classes found in: "
+                    f"{', '.join(_rel(p) for p in cov_used) or 'none'}")
+            if cov_pct is not None and cov_missing:
+                log(f"  ! changed class(es) in no coverage report, not counted: "
+                    f"{', '.join(cov_missing)}")
+            if cov_pct is None and cov_missing:
+                # The report exists and the tests are green, but no report has the
+                # changed class: coverage TOOLING, not missing tests. Looping to
+                # unit_testing "to add tests" cannot fix it - OP014-41576 spent
+                # three unit_testing runs this way and halted on PHASE_RUN_CAP.
+                reports = "\n".join(f"  - {_p}" for _p in _csvs)
+                detail = (f"Changed class(es) not in any coverage report: "
+                          f"{', '.join(cov_missing)}\nReports read:\n{reports}\n"
+                          f"coverage command: {cfg.coverage_command} (exit {cov_rc})")
+                log(f"  ! COVERAGE REPORT WITHOUT THE CHANGED CLASS: {', '.join(cov_missing)} "
+                    f"is in none of the {len(_csvs)} coverage report(s) read")
+                log("  --- coverage detail ---\n" + detail)
+                return ValidationResult(
+                    False, proc.returncode, "COVERAGE REPORT WITHOUT CHANGED CLASS",
+                    tail + "\n\n" + detail,
+                    failure_kind="environment",
+                    env_reason="coverage_class_missing",
+                    env_hint=environment_hint("coverage_class_missing"),
+                )
         else:
             cov_pct = _parse_coverage(csv_path, cfg.coverage_metric)
 
