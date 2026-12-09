@@ -885,6 +885,18 @@ def _build_unittest_dossier(repo_root: Path, log=print,
             text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached]"
         parts.append(f"--- PRODUCTION CODE UNDER TEST (full current content): {rel} ---\n{text}")
 
+    # The test classpath, read from the build files (test_deps.py). The agent
+    # cannot run the build, and a module with no tests yet shows it nothing to
+    # copy: without this it guessed AssertJ / MockitoExtension and lost its
+    # retries to compile errors (BCBSM Unit_Test, 2026-12-09).
+    try:
+        import test_deps as _TD
+        _deps_block = _TD.prompt_block(repo_root, changed, log=log)
+        if _deps_block:
+            parts.append(_deps_block)
+    except Exception as _e:
+        log(f"  [unit_testing] test dependencies not read ({type(_e).__name__}: {_e})")
+
     plan = repo_root / ".harness" / "prompt-steps.md"
     if plan.is_file():
         try:

@@ -521,6 +521,7 @@ Flat package under `harness/`.
 | `failing_tests.py` | Tests that already fail on the base branch: which belong to the batch, the triage file, the guard that puts back edits to them (unit-test mode) or marks them in the PR (build mode), the opt-in repair of `STALE` ones, and the reviewer's before/after view |
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
 | `unit_test_review.py` | Build mode's `unit_test_review` phase: when it is skipped, its review material (tests this run wrote or changed, with diffs, and the production files it changed), prompt and loopback feedback |
+| `test_deps.py` | Test libraries a JVM module declares (Gradle test configurations, Maven test scope), read from the build files up to the repo root and put in the `unit_testing` prompt so the agent uses only what is on the test classpath |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
 | `repo_purpose.py` | Repo-purpose workflow: clones up to 3 repos, extracts facts from their code, asks Copilot for one `repo_list.yaml` purpose line each; job summary only |
@@ -539,7 +540,7 @@ Flat package under `harness/`.
 | `fake_runner.py` | A no-network, no-credit stand-in that can be told to misbehave, for testing the interlock |
 | `clarification.py` | The context gate (clarifications + feasibility) |
 | `review.py` | The code-review gate (parses the independent reviewer's verdict) |
-| `validation.py` | The test/coverage validation gate; the harness shells out to the configured test command after `unit_testing` — the harness runs the tests, not the agent |
+| `validation.py` | The test/coverage validation gate; the harness shells out to the configured test command after `unit_testing` — the harness runs the tests, not the agent; on a red build it attaches failing-test detail from surefire reports (Maven) or `build/test-results` XML (Gradle) |
 | `ac_validation.py` | The AC conformance gate; reads `.harness/validation.md` after the `validation` phase and judges each acceptance criterion |
 | `halt_gates.py` | The closed vocabulary of reasons a run may stop |
 | `blocked.py` | Lets a phase declare a change it is not permitted to make, and halt cleanly |
