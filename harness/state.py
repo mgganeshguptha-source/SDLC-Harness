@@ -39,6 +39,11 @@ class RunState:
     # remaining (below-target files left for a later run), metric, min_coverage.
     # Empty in build and analysis runs.
     unit_test: dict = field(default_factory=dict)
+    # Build mode (coverage_start.py): coverage of the changed classes measured
+    # before unit_testing, with the target, so the first pass knows both. Keys:
+    # fingerprint, files, target, metric, scope, measured, pct, covered, missed,
+    # per_file, note. Empty when the coverage gate is off.
+    coverage_start: dict = field(default_factory=dict)
     # Where the story text came from and a hash of it, so a resume can tell
     # whether the developer has edited the story since the run started.
     story_path: Optional[str] = None

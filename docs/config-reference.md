@@ -102,6 +102,14 @@ uses the engine default (`harness/config.py`).
   adds its own `karma.conf.js`, add `{ type: 'json-summary' }` there instead).
 - **`max_coverage_retries`** — independent of other budgets, all bounded by
   `max_phase_runs`.
+- **Starting coverage** (backend, build mode, no setting): when the gate is on,
+  the harness runs `coverage_command` once before the first unit_testing pass
+  and tells that pass the target and the changed classes' coverage now. With
+  `coverage_scope: changed` it also says the WHOLE class is measured, not only
+  the changed lines, so a legacy class is covered in one pass instead of over
+  several loopbacks. It costs one extra coverage run per story (not repeated on
+  coverage loopbacks, or when code and tests are unchanged) and never halts: if
+  no report is produced, the prompt says coverage was not measured.
 
 ### Frontend modes
 

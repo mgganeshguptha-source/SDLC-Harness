@@ -616,6 +616,16 @@ class StateMachine:
             except Exception as _e:
                 self.log(f"  [tests] snapshot skipped ({type(_e).__name__})")
 
+        # Build mode: measure where coverage starts and give the first
+        # unit_testing pass the target and the starting point (coverage_start.py).
+        if not _skip and phase.id == "unit_testing":
+            try:
+                import coverage_start as _CS
+                if _CS.prepare(run, self.repo_root, self.harness_dir, log=self.log):
+                    run.save(self.harness_dir)
+            except Exception as _e:
+                self.log(f"  [coverage-start] skipped ({type(_e).__name__})")
+
         if _skip:
             self.log(f"  [harness] '{phase.id}' skipped by config (skip_phases) — "
                      f"no AI work; its gates still run.")
