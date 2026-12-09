@@ -180,7 +180,8 @@ class RunState:
     total_premium_cost: Optional[float] = None
     total_nano_aiu: Optional[float] = None
     # Per ACTUAL model across the run: {model_id: {requests, input, output,
-    # premium_cost, nano_aiu}}. Differs from the configured model under `auto`.
+    # cache_read, cache_write, premium_cost, nano_aiu}}. Differs from the
+    # configured model under `auto`. Entries from older runs may lack the cache keys.
     model_usage: dict = field(default_factory=dict)
     # "session_metrics" (getMetrics), "event_sum" (per-call fallback),
     # "mixed" (both across phases), or None (nothing reported).
