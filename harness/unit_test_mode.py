@@ -18,7 +18,8 @@ this mode walks a short spine of its own (phases.UNIT_TEST_PHASES):
 
 WHAT IT TESTS (config: `unit_test:` in .harness/config.yaml, or the workflow's
 test_targets input, which wins over config for one run)
-    scope: repo | packages | classes
+    scope: repo | packages | classes (letter case ignored; key missing = repo,
+        key present but blank halts the run)
     packages / classes: what to cover when scope is packages / classes. A
         list the scope does not use (e.g. packages filled with scope: repo)
         halts the run at init (scope_mismatches) instead of being ignored
@@ -116,7 +117,10 @@ def settings(cfg) -> Settings:
         return [str(x).strip() for x in v if str(x).strip()]
 
     s = Settings(
-        scope=str(raw.get("scope", "repo") or "repo").strip().lower(),
+        # Key missing -> repo. Key present but blank -> "" so problems() halts:
+        # a blank scope must not quietly mean the whole repo.
+        scope=(str(raw.get("scope") or "").strip().lower() if "scope" in raw
+               else "repo"),
         packages=_list("packages"),
         classes=_list("classes"),
         exclude=_list("exclude"),
@@ -143,7 +147,10 @@ def settings(cfg) -> Settings:
 def problems(cfg, s: Settings) -> list:
     """What is wrong with the unit_test settings, as messages for the developer."""
     out = []
-    if s.scope not in SCOPES:
+    if s.scope == "":
+        out.append("unit_test.scope is blank. Set it to repo, packages or classes "
+                   "(remove the key to mean repo).")
+    elif s.scope not in SCOPES:
         out.append(f"unit_test.scope must be one of {', '.join(SCOPES)} (got '{s.scope}').")
     if s.scope == "packages" and not s.packages:
         out.append("unit_test.scope is 'packages' but unit_test.packages is empty.")

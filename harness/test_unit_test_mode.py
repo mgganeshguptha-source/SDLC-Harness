@@ -129,6 +129,34 @@ def test_scope_list_match_has_no_mismatch(block):
     assert problem == "" and files
 
 
+@pytest.mark.parametrize("line", ["scope:", "scope: ''", 'scope: "  "', "scope: null"])
+def test_blank_scope_halts(line):
+    root = _repo(JAVA, "unit_test:\n  " + line + "\n")
+    bad = UT.problems(_cfg(root), UT.settings(_cfg(root)))
+    assert any("unit_test.scope is blank" in b for b in bad), bad
+    problem, files, _ = UT.init_problem(root, root / ".harness", "")
+    assert "scope is blank" in problem and not files
+
+
+@pytest.mark.parametrize("config, scope", [
+    ("", "repo"),                                         # no unit_test block
+    ("unit_test:\n  min_coverage: 80\n", "repo"),          # block without scope key
+    ("unit_test:\n  scope: Repo\n", "repo"),               # case ignored
+    ("unit_test:\n  scope: CLASSES\n  classes: [ClaimService]\n", "classes"),
+])
+def test_scope_missing_defaults_to_repo_and_case_is_ignored(config, scope):
+    root = _repo(JAVA, config)
+    s = UT.settings(_cfg(root))
+    assert s.scope == scope and not UT.problems(_cfg(root), s)
+
+
+@pytest.mark.parametrize("value", ["repos", "rep", "package", "class", "clases"])
+def test_misspelt_scope_halts(value):
+    root = _repo(JAVA, f"unit_test:\n  scope: {value}\n")
+    bad = UT.problems(_cfg(root), UT.settings(_cfg(root)))
+    assert any("scope must be one of" in b for b in bad), bad
+
+
 def test_workflow_test_targets_override_skips_mismatch_check():
     # The workflow input wins over config for one run; the config lists are
     # not used, so a mismatch in them does not block that run.
