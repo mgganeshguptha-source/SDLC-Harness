@@ -134,7 +134,7 @@ def measure(repo_root, cfg, files: list, log=print) -> dict:
         return out
     from validation import _parse_changed_coverage, _parse_coverage
     metric = cfg.coverage_metric
-    if cfg.coverage_scope == "changed":
+    if cfg.coverage_scope in ("changed", "changed_lines"):
         pct, cov, miss, _labels = _parse_changed_coverage(csv_path, metric, files)
     else:
         pct, cov, miss = _parse_coverage(csv_path, metric), 0, 0

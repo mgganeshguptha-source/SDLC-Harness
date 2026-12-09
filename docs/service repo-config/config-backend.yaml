@@ -26,7 +26,12 @@ pre_validation_command: ""               # fixed formatter goal before validatio
 unit_tests: required                     # required | none (no test set-up: skips unit_testing + coverage, no tests written)
 skip_phases: []                          # [] | ["unit_testing"] (AI writes no tests; build gate still runs) | ["unit_test_review"]
 min_coverage: 0.90                       # fraction on changed classes; 0 = coverage gate off
-coverage_scope: "changed"                # changed = classes this run wrote | global = whole module
+coverage_scope: "changed"                # changed = classes this run wrote | changed_lines = only lines this run changed | global = whole module
+# changed_lines suits large existing classes (a one-method fix is not asked to
+# cover the whole class). Needs the JaCoCo XML next to the CSV: Maven's
+# jacoco:report writes jacoco.xml by default; with jacococli add
+# --xml <dir>/jacocoTestReport.xml to the report command. No XML -> falls back
+# to changed (logged).
 coverage_metric: "LINE"                  # LINE | BRANCH | INSTRUCTION | METHOD
 coverage_format: "auto"                  # auto | jacoco | istanbul
 coverage_csv: "target/site/jacoco/jacoco.csv"   # JaCoCo CSV path (resolved per module)

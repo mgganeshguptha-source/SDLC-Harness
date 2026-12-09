@@ -171,6 +171,133 @@ def _parse_changed_coverage_multi(csv_paths: list, metric: str,
     total = covered + missed
     pct = 100.0 if total == 0 else 100.0 * covered / total
     return (pct, covered, missed, measured, missing, used)
+# ---- CHANGED-LINES COVERAGE (coverage_scope: "changed_lines") ----
+# Coverage over only the lines this run added or changed, read from JaCoCo's
+# XML report (it has per-line counts; the CSV has only per-class totals).
+# Why: on a large existing class "90% of the changed class" means "90% of the
+# whole class". OP014-41576 changed one method of the 600-line OverlayUtil at
+# ~21% coverage, and unit_testing was sent back again and again to test code
+# the story never touched.
+
+def _changed_line_numbers(repo_root: Path, rel_path: str) -> set | None:
+    """Line numbers (new side) this branch added or modified in rel_path, against
+    the merge-base with the story's base branch, including uncommitted work. An
+    untracked or new file counts every line. None when git cannot tell."""
+    import handoff as _HO
+    root = Path(repo_root)
+    base = _HO.base_ref_from_env()
+    mb = _HO._git(root, "merge-base", base, "HEAD") if base else ""
+    if not mb:
+        return None
+    tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch",
+                              "--", rel_path], capture_output=True, text=True)
+    if tracked.returncode != 0:
+        # Untracked: a file this run created and has not committed - every line.
+        try:
+            n = len((root / rel_path).read_text(encoding="utf-8", errors="replace").splitlines())
+        except Exception:
+            return None
+        return set(range(1, n + 1))
+    try:
+        p = subprocess.run(["git", "-C", str(root), "diff", "-U0", mb, "--", rel_path],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if p.returncode != 0:
+            return None
+        diff = p.stdout
+    except Exception:
+        return None
+    if not diff.strip():
+        return set()          # tracked and identical to the merge-base
+    lines = set()
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.MULTILINE):
+        start, count = int(m.group(1)), int(m.group(2) or 1)
+        lines.update(range(start, start + count))
+    return lines
+
+
+def _jacoco_xml_candidates(csv_paths: list) -> list:
+    """JaCoCo XML reports next to the given CSVs (jacoco.xml, jacocoTestReport.xml
+    or any *.xml in the same folder)."""
+    out = []
+    for c in csv_paths or []:
+        d = Path(c).parent
+        for x in sorted(d.glob("*.xml")):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _parse_changed_lines_coverage(xml_paths: list, metric: str, repo_root: Path,
+                                  changed_files: list) -> tuple:
+    """Coverage of the changed lines of the changed Java files.
+
+    Returns (percent | None, covered, missed, measured, note):
+      percent None  -> could not measure (no XML, git could not diff, or a
+                       changed file is in no XML report); note says why
+      measured      -> 'File.java: N changed line(s) measured' entries
+    A changed line JaCoCo does not instrument (blank, comment, brace, import) is
+    not counted. Changed files whose changed lines are all non-instrumentable
+    count as fully covered: there is nothing to test."""
+    import xml.etree.ElementTree as ET
+    if not xml_paths:
+        return (None, 0, 0, [], "no JaCoCo XML report found next to the CSV")
+    want = {}
+    for f in changed_files or []:
+        key = _java_file_to_class_key(f)
+        if key:
+            want[(key[0].replace(".", "/"), Path(f).name)] = f
+    if not want:
+        return (None, 0, 0, [], "no changed Java source files")
+    found = {}
+    for x in xml_paths:
+        try:
+            root = ET.parse(str(x)).getroot()
+        except Exception:
+            continue
+        for pkg in root.iter("package"):
+            pname = pkg.get("name", "")
+            for sf in pkg.findall("sourcefile"):
+                k = (pname, sf.get("name", ""))
+                if k in want and k not in found:
+                    found[k] = sf
+    missing = [want[k] for k in want if k not in found]
+    if missing:
+        return (None, 0, 0, [], "changed file(s) in no JaCoCo XML report: "
+                + ", ".join(missing))
+    m = (metric or "LINE").upper()
+    covered = missed = 0
+    measured = []
+    for k, rel in want.items():
+        nums = _changed_line_numbers(repo_root, rel)
+        if nums is None:
+            return (None, 0, 0, [], f"could not diff {rel} against the base branch")
+        n = 0
+        for ln in found[k].findall("line"):
+            try:
+                nr = int(ln.get("nr", "0"))
+            except ValueError:
+                continue
+            if nr not in nums:
+                continue
+            mi, ci = int(ln.get("mi", 0)), int(ln.get("ci", 0))
+            mb, cb = int(ln.get("mb", 0)), int(ln.get("cb", 0))
+            if mi + ci == 0:
+                continue
+            n += 1
+            if m == "BRANCH":
+                covered += cb
+                missed += mb
+            elif m == "INSTRUCTION":
+                covered += ci
+                missed += mi
+            else:
+                covered += 1 if ci > 0 else 0
+                missed += 0 if ci > 0 else 1
+        measured.append(f"{Path(rel).name}: {n} changed line(s) measured")
+    total = covered + missed
+    pct = 100.0 if total == 0 else 100.0 * covered / total
+    return (pct, covered, missed, measured, "")
 
 
 _ISTANBUL_METRIC = {"LINE": "lines", "BRANCH": "branches",
@@ -805,7 +932,10 @@ def _lifecycle_started(low: str) -> bool:
             or "t e s t s" in low
             # Karma / Angular (backlog B4)
             or "executed " in low and " of " in low and ("success" in low or "failed" in low)
-            or " - error ts" in low)
+            or " - error ts" in low
+            # Gradle: "46 tests completed, 2 failed" / "There were failing tests"
+            or ("tests completed" in low and "failed" in low)
+            or "there were failing tests" in low)
 
 
 def classify_environment_failure(exit_code: int, output: str) -> str | None:
@@ -1283,8 +1413,13 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
         log(f"  [harness] coverage scope: changed files = "
             f"{changed_files if changed_files else '(none recorded)'}")
         cov_pct, cov_covered, cov_missed, cov_measured = _parse_istanbul(
-            summary_path, cfg.coverage_metric, changed_files or [], cfg.coverage_scope)
-        scope_lbl = "changed-file" if cfg.coverage_scope == "changed" else "global"
+            summary_path, cfg.coverage_metric, changed_files or [],
+            # Istanbul's summary has no per-line data: changed_lines is measured
+            # per changed file here (JaCoCo only).
+            "changed" if cfg.coverage_scope in ("changed", "changed_lines")
+            else cfg.coverage_scope)
+        scope_lbl = ("changed-file" if cfg.coverage_scope in ("changed", "changed_lines")
+                     else "global")
         if cov_pct is None:
             passed = False
             failure_kind = "coverage"
@@ -1351,7 +1486,27 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
                 log(f"  [harness] coverage report: {csv_path.relative_to(repo_root)}")
             except Exception:
                 log(f"  [harness] coverage report: {csv_path}")
-        if cfg.coverage_scope == "changed":
+        _lines_done = False
+        if cfg.coverage_scope == "changed_lines":
+            # Coverage of only the lines this run changed (JaCoCo XML).
+            try:
+                _csvs_l = cfg.coverage_csv_candidates(repo_root) or [csv_path]
+            except Exception:
+                _csvs_l = [csv_path]
+            (cov_pct, cov_covered, cov_missed, cov_measured,
+             _lnote) = _parse_changed_lines_coverage(
+                _jacoco_xml_candidates(_csvs_l), cfg.coverage_metric, repo_root,
+                changed_files or [])
+            if cov_pct is not None:
+                _lines_done = True
+                log(f"  [harness] coverage scope: changed lines — "
+                    f"{'; '.join(cov_measured)}")
+            else:
+                log(f"  ! changed-lines coverage not measurable ({_lnote}) — "
+                    f"falling back to changed-class coverage")
+        if _lines_done:
+            pass
+        elif cfg.coverage_scope in ("changed", "changed_lines"):
             # PER-CHANGE coverage: only the classes the coding phase wrote this run.
             log(f"  [harness] coverage scope: changed classes = "
                 f"{changed_files if changed_files else '(none recorded)'}")
@@ -1404,7 +1559,7 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
             passed = False
             failure_kind = "coverage"
             summary = "COVERAGE UNREADABLE"
-            if cfg.coverage_scope == "changed":
+            if cfg.coverage_scope in ("changed", "changed_lines"):
                 coverage_note = (
                     f"Could not measure {cfg.coverage_metric} coverage for the changed "
                     f"class(es) {changed_files or '[]'} from {cfg.coverage_csv}. "
@@ -1416,7 +1571,9 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
         elif cov_pct < cfg.min_coverage:
             passed = False
             failure_kind = "coverage"
-            scope_lbl = "changed-class" if cfg.coverage_scope == "changed" else "global"
+            scope_lbl = ("changed-lines" if _lines_done else
+                         "changed-class" if cfg.coverage_scope in ("changed", "changed_lines")
+                         else "global")
             summary = f"COVERAGE {cov_pct:.1f}% < {cfg.min_coverage:.1f}% ({scope_lbl})"
             coverage_note = (
                 f"{scope_lbl} {cfg.coverage_metric} coverage {cov_pct:.1f}% is below the "
@@ -1425,7 +1582,9 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
                 f"measured: {', '.join(cov_measured) if cov_measured else 'n/a'})")
             log("  ! " + coverage_note)
         else:
-            scope_lbl = "changed-class" if cfg.coverage_scope == "changed" else "global"
+            scope_lbl = ("changed-lines" if _lines_done else
+                         "changed-class" if cfg.coverage_scope in ("changed", "changed_lines")
+                         else "global")
             coverage_note = (f"{scope_lbl} {cfg.coverage_metric} coverage {cov_pct:.1f}% "
                              f"(>= {cfg.min_coverage:.1f}%)")
             log(f"  [harness] {coverage_note}")
