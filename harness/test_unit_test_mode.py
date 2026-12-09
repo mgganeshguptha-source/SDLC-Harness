@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 import unit_test_mode as UT
 from config import HarnessConfig
 from contracts import ExitCode
@@ -92,6 +94,47 @@ def test_settings_problems():
     bad = UT.problems(_cfg(root), UT.settings(_cfg(root)))
     assert any("packages is empty" in b for b in bad)
     assert any("coverage_metric" in b for b in bad)
+
+
+@pytest.mark.parametrize("block, expect", [
+    ("scope: repo\n  packages: [com.x.claims]\n", "set scope: packages"),
+    ("scope: repo\n  classes: [ClaimService]\n", "set scope: classes"),
+    ("scope: repo\n  packages: [com.x.claims]\n  classes: [ClaimService]\n",
+     "set scope to packages or classes"),
+    ("scope: packages\n  classes: [ClaimService]\n", "set scope: classes"),
+    ("scope: packages\n  packages: [com.x.claims]\n  classes: [ClaimService]\n",
+     "empty unit_test.classes"),
+    ("scope: classes\n  packages: [com.x.claims]\n", "set scope: packages"),
+    ("scope: classes\n  classes: [ClaimService]\n  packages: [com.x.claims]\n",
+     "empty unit_test.packages"),
+])
+def test_scope_list_mismatch_halts_at_init(block, expect):
+    root = _repo(JAVA, "unit_test:\n  " + block)
+    bad = UT.problems(_cfg(root), UT.settings(_cfg(root)))
+    assert any("would be ignored" in b and expect in b for b in bad), bad
+    problem, files, _ = UT.init_problem(root, root / ".harness", "")
+    assert "would be ignored" in problem and not files
+
+
+@pytest.mark.parametrize("block", [
+    "scope: repo\n",
+    "scope: repo\n  packages: []\n  classes: []\n",
+    "scope: packages\n  packages: [com.x.claims]\n  classes: []\n",
+    "scope: classes\n  classes: [ClaimService]\n",
+])
+def test_scope_list_match_has_no_mismatch(block):
+    root = _repo(JAVA, "unit_test:\n  " + block)
+    assert not UT.scope_mismatches(UT.settings(_cfg(root)))
+    problem, files, _ = UT.init_problem(root, root / ".harness", "")
+    assert problem == "" and files
+
+
+def test_workflow_test_targets_override_skips_mismatch_check():
+    # The workflow input wins over config for one run; the config lists are
+    # not used, so a mismatch in them does not block that run.
+    root = _repo(JAVA, "unit_test:\n  scope: repo\n  classes: [ClaimService]\n")
+    problem, files, _ = UT.init_problem(root, root / ".harness", "com.x.members")
+    assert problem == "" and files == ["src/main/java/com/x/members/MemberService.java"]
 
 
 # ------------------------------------------------------------------ scope

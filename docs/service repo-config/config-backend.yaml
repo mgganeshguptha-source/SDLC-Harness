@@ -37,9 +37,9 @@ max_coverage_retries: 2                  # coverage loopbacks before halting
 
 # ----------------------------------------------------------- 4. Unit-test mode (mode: unit-test only)
 unit_test:
-  scope: repo                            # repo | packages | classes
-  packages: []                           # scope packages, e.g. [com.bcbsm.member.claims]
-  classes: []                            # scope classes, e.g. [com.bcbsm.member.claims.ClaimService]
+  scope: repo                            # repo | packages | classes; a list the scope does not use halts the run
+  packages: []                           # scope packages: Java package (path after src/main/java, dots), e.g. [com.bcbsm.member.claims]; module folders not included
+  classes: []                            # scope classes: package.Class or Class, e.g. [com.bcbsm.member.claims.ClaimService]
   exclude: []                            # extra globs to leave out
   use_default_excludes: true             # *Application, *Config*, config/, dto/, *Dto, package-info
   min_coverage: 90                       # batch target (90 or 0.90)

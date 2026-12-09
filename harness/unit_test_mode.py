@@ -19,7 +19,9 @@ this mode walks a short spine of its own (phases.UNIT_TEST_PHASES):
 WHAT IT TESTS (config: `unit_test:` in .harness/config.yaml, or the workflow's
 test_targets input, which wins over config for one run)
     scope: repo | packages | classes
-    packages / classes: what to cover when scope is packages / classes
+    packages / classes: what to cover when scope is packages / classes. A
+        list the scope does not use (e.g. packages filled with scope: repo)
+        halts the run at init (scope_mismatches) instead of being ignored
     exclude: extra globs to leave out (added to the defaults below)
     min_coverage (default 90), coverage_metric (default: the repo's)
     max_classes_per_run (default 5): a repo with no tests is far too big for
@@ -147,12 +149,37 @@ def problems(cfg, s: Settings) -> list:
         out.append("unit_test.scope is 'packages' but unit_test.packages is empty.")
     if s.scope == "classes" and not s.classes:
         out.append("unit_test.scope is 'classes' but unit_test.classes is empty.")
+    out.extend(scope_mismatches(s))
     if not (0 < s.min_coverage <= 100):
         out.append(f"unit_test.min_coverage must be between 1 and 100 (got {s.min_coverage}).")
     if s.coverage_metric not in ("LINE", "BRANCH", "INSTRUCTION", "METHOD"):
         out.append(f"unit_test.coverage_metric must be LINE, BRANCH, INSTRUCTION or METHOD "
                    f"(got '{s.coverage_metric}').")
     return out
+
+
+def scope_mismatches(s: Settings) -> list:
+    """A list filled in that the chosen scope does not use. Halts the run: the
+    developer most likely forgot to change scope (repo would quietly test the
+    whole repo) or filled the wrong list. Never guessed — they confirm by
+    fixing the config."""
+    if s.scope not in SCOPES:
+        return []
+    filled = {"packages": s.packages, "classes": s.classes}
+    unused = [k for k, v in filled.items() if v and k != s.scope]
+    if not unused:
+        return []
+    what = " and ".join(f"unit_test.{k} ({', '.join(filled[k])})" for k in unused)
+    if s.scope == "repo":
+        fix = (f"set scope: {unused[0]} to test only those"
+               if len(unused) == 1 else
+               "set scope to packages or classes and keep only that list")
+        fix += ", or empty the list(s) to test the whole repo"
+    else:
+        fix = (f"set scope: {unused[0]} if you meant those, or empty "
+               f"unit_test.{unused[0]} to keep scope: {s.scope}")
+    return [f"unit_test.scope is '{s.scope}' but {what} is also filled in and would "
+            f"be ignored. Confirm which you mean: {fix}."]
 
 
 def is_unit_test(run) -> bool:
