@@ -27,6 +27,7 @@ EXPECTED_ARTIFACT = {
     "context.md": "context",
     "prompt-steps.md": "prompt_steps",
     "review.md": "code_review",
+    "unit-test-review.md": "unit_test_review",
     "validation-report.txt": "unit_testing",
     "pr-body.md": "raise_pr",
 }

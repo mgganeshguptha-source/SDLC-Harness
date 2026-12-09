@@ -31,8 +31,9 @@ STACK_EXTENSIONS = {
     "ionic":            (".ts", ".html", ".scss", ".css"),
 }
 FRONTEND_STACKS = {"angular-frontend", "frontend", "mobile-frontend", "ionic"}
-# Phases a repo may skip by config (backlog B5).
-SKIPPABLE_PHASES = ("unit_testing",)
+# Phases a repo may skip by config (backlog B5). unit_test_review is skipped on
+# its own whenever unit_testing is (unit_test_review.skip_reason).
+SKIPPABLE_PHASES = ("unit_testing", "unit_test_review")
 
 
 def _config_runs_build(harness_dir) -> bool | None:
@@ -198,7 +199,7 @@ SKILL_ALIASES = {
 }
 
 # Phases added after repos began overriding phase_skills; see skills_for_phase.
-_PHASES_ADDED_LATER = frozenset({"repo_instructions", "bug_analysis"})
+_PHASES_ADDED_LATER = frozenset({"repo_instructions", "bug_analysis", "unit_test_review"})
 
 # Analysis mode's phase. It reads the bug's evidence (stack trace, logs,
 # screenshots), which arrives as story attachments, so it always receives them
@@ -438,6 +439,10 @@ class HarnessConfig:
         "prompt_steps": ["src/main/java/**", "src/main/**"],
         "coding":       ["src/main/java/**"],
         "unit_testing": ["src/test/java/**"],
+        # Same scope as unit_testing: test-writing standards load for the reviewer
+        # of the tests. A repo override without this key falls back to its
+        # unit_testing scope (file_scope_for_phase).
+        "unit_test_review": ["src/test/java/**"],
         "documentation": ["docs/**"],
         "raise_pr":     [],
     })
@@ -468,6 +473,9 @@ class HarnessConfig:
         "code_review":  ["security-review-backend", "security-review-angular",
                          "code-review-backend", "review-angular-code"],
         "unit_testing": [],
+        # No skill: the production review skills (security/code review) would
+        # pull the reviewer of the TESTS back to judging production code.
+        "unit_test_review": [],
         "validation":   ["build-validation"],
         # build-contract: the optional contract summary for the next story,
         # used when the change touches contract files (handoff.py).
@@ -506,6 +514,11 @@ class HarnessConfig:
     review_loopback_phase: str = "coding"
     # Max review-driven retries before halting for a human (independent budget).
     max_review_retries: int = 2
+    # --- unit-test review gate (build mode, unit_test_review.py) ---
+    # The reviewer of the TESTS this run wrote; review_model is used for it too.
+    # Findings loop back to unit_testing, never to coding, within their own
+    # budget, so test findings cannot use up the production review's retries.
+    max_unit_test_review_retries: int = 2
 
     # --- SCOPE GATE ---
     # How many times the coding phase may be sent back for CREATING production
@@ -790,6 +803,8 @@ class HarnessConfig:
             review_model=data.get("review_model", cls.review_model),
             review_loopback_phase=data.get("review_loopback_phase", cls.review_loopback_phase),
             max_review_retries=int(data.get("max_review_retries", cls.max_review_retries)),
+            max_unit_test_review_retries=int(data.get("max_unit_test_review_retries",
+                                                      cls.max_unit_test_review_retries)),
             max_scope_retries=int(data.get("max_scope_retries", cls.max_scope_retries)),
             target_module=data.get("target_module", "") or "",
             generated_module=data.get("generated_module") or [],
@@ -886,6 +901,10 @@ class HarnessConfig:
         scope = (self.phase_file_scope or {}).get(phase_id)
         if scope is None and phase_id == ANALYSIS_PHASE:
             scope = (self.phase_file_scope or {}).get("context")
+        if scope is None and phase_id == "unit_test_review":
+            # Overrides written before this phase existed: review the tests with
+            # the instructions the test author had.
+            scope = (self.phase_file_scope or {}).get("unit_testing")
         return list(scope or [])
 
     # ---------------------------------------------------------------- B4: paths
@@ -1181,15 +1200,22 @@ class HarnessConfig:
 
     def model_for_phase(self, phase_id: str) -> str:
         """Model for a phase: phase_models[phase_id] if set, else the default.
-        For 'code_review', review_model wins when set (independent reviewer)."""
+        For 'code_review', review_model wins when set (independent reviewer).
+        For 'unit_test_review': phase_models[unit_test_review] if set, else
+        review_model, else the default."""
         if phase_id == "code_review" and self.review_model:
             return self.review_model
+        if phase_id == "unit_test_review":
+            pm = (self.phase_models or {}).get(phase_id)
+            return pm or self.review_model or self.model
         return (self.phase_models or {}).get(phase_id, self.model)
 
-    def review_model_conflict(self) -> bool:
-        """True when the reviewer model resolves to the SAME model as coding —
-        an independence smell. Caller (runner) emits a warning; not a hard fail."""
-        return self.model_for_phase("code_review") == self.model_for_phase("coding")
+    def review_model_conflict(self, phase_id: str = "code_review") -> bool:
+        """True when a reviewer resolves to the SAME model as the phase whose
+        work it judges (code_review vs coding, unit_test_review vs
+        unit_testing) — an independence smell. Caller warns; not a hard fail."""
+        author = "unit_testing" if phase_id == "unit_test_review" else "coding"
+        return self.model_for_phase(phase_id) == self.model_for_phase(author)
 
     def estimate_cost(self, model: str, input_tokens: int, output_tokens: int,
                       cached_tokens: int = 0, cache_write_tokens: int = 0) -> dict:

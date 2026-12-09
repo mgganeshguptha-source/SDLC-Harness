@@ -512,6 +512,36 @@ class StateMachine:
                 run.save(self.harness_dir)
                 return run
 
+        # ---- UNIT TEST REVIEW: by exception ----
+        # Build mode only reaches it after unit_testing; it is skipped when there
+        # are no AI-written tests to review (unit_test_review.skip_reason). A
+        # skip is a plain advance: no model call and no gate.
+        if phase.id == "unit_test_review":
+            try:
+                import unit_test_review as _UTRs
+                from config import HarnessConfig as _HCutr
+                _utr_why = _UTRs.skip_reason(
+                    run, self.repo_root,
+                    _HCutr.load(self.harness_dir, repo_root=self.repo_root))
+            except Exception as _e:
+                # Fail CLOSED: an error deciding the skip runs the review.
+                self.log(f"  [unit_test_review] could not decide whether to skip "
+                         f"({type(_e).__name__}: {_e}) — running the review")
+                _utr_why = ""
+            if _utr_why:
+                self.log(f"\n=== Phase '{phase.id}' : {phase.title} ===")
+                self.log(f"  [unit_test_review] skipped: {_utr_why}")
+                if phase.id not in run.completed_phases:
+                    run.completed_phases.append(phase.id)
+                nxt = next_phase(phase.id, getattr(run, "mode", None))
+                if nxt is None:
+                    run.status = "done"
+                else:
+                    run.current_phase = nxt.id
+                    run.status = "running"
+                run.save(self.harness_dir)
+                return run
+
         self.log(f"\n=== Phase '{phase.id}' : {phase.title} ===")
 
         # Denials are per-attempt: a phase that is re-entered should report what
@@ -1567,6 +1597,98 @@ class StateMachine:
                     run.last_feedback = halt_msg
                     run.status = "halted"
                     run.halt_gate = HG.CODE_REVIEW
+                    run.save(self.harness_dir)
+                    return run
+
+            # ---- UNIT TEST REVIEW GATE (build mode, unit_test_review.py) ----
+            # The independent reviewer judged the TESTS this run wrote. Findings
+            # go back to unit_testing (then the build gate, then this review
+            # again), never to coding, within their own retry budget.
+            if getattr(phase, "test_review_gate", False):
+                from review import parse_review as _parse_utr
+                from config import HarnessConfig as _HCutg
+                import unit_test_review as _UTRg
+                _cfgu = _HCutg.load(self.harness_dir)
+                _vf = self.repo_root / _UTRg.VERDICT_FILE
+                rv = _parse_utr(_vf, written_after=_phase_started)
+                if rv.stale:
+                    self.log("  ! UNIT TEST REVIEW GATE: STALE VERDICT — "
+                             f"{_UTRg.VERDICT_FILE} was not written during this attempt.")
+                    halt_msg = (
+                        "\n  ========= UNIT TEST REVIEW GATE: HALTED (STALE VERDICT) =========\n"
+                        "  The reviewer did NOT write a verdict on this attempt; the file\n"
+                        "  on disk is left over from an earlier attempt. This is a\n"
+                        "  HARNESS/PERMISSION failure, not a test defect — no retry was used.\n"
+                        f"  Reviewer file      : {rv.scanned_file}\n"
+                        "  Recommendation     : check the phase's permission lines ('read\n"
+                        "                       denied') in the log above, then resume.\n"
+                        "  ===================================================================\n"
+                    )
+                    self.log(halt_msg)
+                    run.last_feedback = halt_msg
+                    run.status = "halted"
+                    run.halt_gate = HG.UNIT_TEST_REVIEW
+                    run.save(self.harness_dir)
+                    return run
+                if rv.passed:
+                    if getattr(rv, "downgraded", False):
+                        self.log("  ! unit test review: the reviewer wrote CHANGES_REQUESTED "
+                                 "but labelled every finding as non-blocking — gate: PASS. "
+                                 "Findings kept for the human reviewer:")
+                        for a in rv.advisory:
+                            self.log("      • " + a)
+                    self.log("  [harness] unit test review gate: PASS")
+                else:
+                    run.unit_test_review_attempts = int(
+                        getattr(run, "unit_test_review_attempts", 0) or 0) + 1
+                    _cap = int(getattr(_cfgu, "max_unit_test_review_retries", 2) or 0)
+                    _reason = ("no parseable VERDICT in the verdict file"
+                               if not rv.parse_ok else "reviewer requested changes")
+                    if getattr(rv, "unclassified", None):
+                        self.log(f"  [harness] unit test review: {len(rv.unclassified)} "
+                                 "finding(s) carry no recognised class — treated as "
+                                 "blocking, not as notes")
+                    _loop = "unit_testing"
+                    if run.unit_test_review_attempts <= _cap:
+                        self.log(f"  ! UNIT_TEST_REVIEW_CHANGES_REQUESTED ({_reason}) — "
+                                 f"looping back to '{_loop}' "
+                                 f"(attempt {run.unit_test_review_attempts}/{_cap})")
+                        for it in rv.issues:
+                            self.log("      • " + it)
+                        _ib = ("\n".join(f"- {i}" for i in rv.issues)
+                               or f"- (see {_UTRg.VERDICT_FILE})")
+                        run.halt_detail = "unit_test_review: changes requested"
+                        run.fix_loop = ""
+                        run.last_feedback = _UTRg.feedback(_ib)
+                        run.iterations[_loop] = 0
+                        run.approvals[_loop] = "rejected"
+                        run.current_phase = _loop
+                        run.status = "running"
+                        run.save(self.harness_dir)
+                        return run
+                    self.log(f"  ! UNIT_TEST_REVIEW_CHANGES_REQUESTED — retries exhausted "
+                             f"({run.unit_test_review_attempts - 1}/{_cap}); halting")
+                    _ib = ("\n".join(f"    - {i}" for i in rv.issues)
+                           or f"    - (see {_UTRg.VERDICT_FILE})")
+                    halt_msg = (
+                        "\n  ============= UNIT TEST REVIEW GATE: HALTED =============\n"
+                        f"  What was attempted : the harness looped back to 'unit_testing' "
+                        f"{run.unit_test_review_attempts - 1} time(s) to address the "
+                        f"test reviewer's findings.\n"
+                        f"  Current status     : reviewer still reports "
+                        f"{'an unparseable verdict' if not rv.parse_ok else 'unresolved issues'} "
+                        f"after {_cap} retries (NOT passed).\n"
+                        f"  Outstanding issues :\n{_ib}\n"
+                        f"  Reviewer file      : {rv.scanned_file}\n"
+                        "  Recommendation     : a person should look at the tests and the "
+                        "findings together — fix the tests by hand, or judge the review "
+                        "over-strict. The change has NOT advanced to validation.\n"
+                        "  ==========================================================\n"
+                    )
+                    self.log(halt_msg)
+                    run.last_feedback = halt_msg
+                    run.status = "halted"
+                    run.halt_gate = HG.UNIT_TEST_REVIEW
                     run.save(self.harness_dir)
                     return run
 

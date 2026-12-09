@@ -1304,6 +1304,11 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
                                                    unittest_dossier)
         code_review_task = _UTp.review_task(run, rr, review_dossier, src_main, src_test)
 
+    # Build mode: the review of the unit TESTS this run wrote (unit_test_review.py).
+    # review_dossier carries that phase's own material when it runs.
+    import unit_test_review as _UTRp
+    unit_test_review_task = _UTRp.task(run, rr, review_dossier, src_main, src_test)
+
     # Build mode: the coverage target and where coverage starts (coverage_start.py).
     if not _ut_mode:
         try:
@@ -1808,6 +1813,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         ),
         "code_review": code_review_task,
         "unit_testing": unit_testing_task,
+        "unit_test_review": unit_test_review_task,
         # Validation is NOT a code review. It starts from the acceptance criteria
         # and rules on each one; code review starts from the diff. A reviewer can
         # honestly pass a clean diff while a criterion is silently unimplemented,
@@ -2059,6 +2065,13 @@ class SdkAgentRunner:
             if review_dossier is None:
                 self.log("  [review] dossier unavailable — falling back to "
                          "legacy pull-mode review (reads allowed)")
+        elif phase.id == "unit_test_review" and _cfgb is not None:
+            # Build mode: the TESTS this run wrote, pushed inline (reads denied).
+            import unit_test_review as _UTRd
+            review_dossier = _UTRd.dossier(repo_root, run, _cfgb, log=self.log)
+            if review_dossier is None:
+                self.log("  [unit_test_review] no test files found for the review — "
+                         "falling back to pull-mode review (reads allowed)")
         review_push_mode = review_dossier is not None
 
         # #6: unit_testing context dossier — inline the changed production code +
@@ -2109,7 +2122,7 @@ class SdkAgentRunner:
                     feedback="Shell commands are not permitted in this phase."
                 )
             if kind == "read" and push_mode:
-                # PUSH MODE (code_review / unit_testing): everything in scope is
+                # PUSH MODE (code_review / unit_test_review / unit_testing): everything in scope is
                 # already inline in the prompt, so exploratory reads are denied.
                 #
                 # CRITICAL EXEMPTION: the phase's OWN OUTPUT FILE must stay
@@ -2213,6 +2226,11 @@ class SdkAgentRunner:
             self.log("  [warn] reviewer model == coding model — review independence is "
                      "reduced; set review_model to a different model for a true "
                      "independent review.")
+        if (phase.id == "unit_test_review" and _cfg
+                and _cfg.review_model_conflict("unit_test_review")):
+            self.log("  [warn] unit test reviewer model == unit_testing model — review "
+                     "independence is reduced; set review_model (or "
+                     "phase_models.unit_test_review) to a different model.")
 
         # working_directory scopes the agent to the service repo so writes match
         # our globs. use_logged_in_user=True rides on an authed Copilot CLI login.

@@ -78,7 +78,9 @@ from pathlib import Path
 # compile_fix_runs (compile-fix runs of coding, not counted in max_phase_runs).
 # v13: release_scope_status / release_scope_prs / release_scope_flagged / fix_repos
 # (analysis mode, release_scope.py) and the release_scope halt gate.
-SCHEMA_VERSION = 13
+# v14: loopback_unit_test_review (build mode, unit_test_review.py) and the
+# unit_test_review halt gate.
+SCHEMA_VERSION = 14
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -205,6 +207,7 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         # Compile-fix runs of coding (not counted against max_phase_runs, #15).
         "compile_fix_runs": int(getattr(run, "compile_attempts", 0) or 0),
         "loopback_review": getattr(run, "review_attempts", 0),
+        "loopback_unit_test_review": getattr(run, "unit_test_review_attempts", 0),
         "loopback_coverage": getattr(run, "coverage_attempts", 0),
         "loopback_validation": getattr(run, "validation_attempts", 0),
         "loopback_scope": getattr(run, "scope_attempts", 0),

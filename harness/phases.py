@@ -76,6 +76,12 @@ class Phase:
     # otherwise the harness stamps the document and copies it to the story
     # folder for the document-only pull request. See analysis.py.
     analysis_gate: bool = False
+    # Run the UNIT-TEST REVIEW gate after this phase (build mode): parse the
+    # reviewer's verdict on the TESTS this run wrote (.harness/unit-test-review.md).
+    # Issues => loop back to unit_testing (bounded by max_unit_test_review_retries);
+    # clean => advance. Separate from review_gate, which judges production code
+    # and loops back to coding. See unit_test_review.py.
+    test_review_gate: bool = False
 
 
 # ---- THE SPINE ----------------------------------------------------------
@@ -175,6 +181,29 @@ PHASES = (
         human_gate=False,                           # validation gate follows instead
         max_iterations=10,
         validate_after=True,                        # harness runs mvn test here
+    ),
+    # Build mode: an independent review of the unit TESTS this run wrote. Runs
+    # after the build gate on unit_testing is green (the tests compile, pass and
+    # meet coverage) and BEFORE validation, so a test that checks nothing can
+    # never be cited as evidence that an acceptance criterion is met. code_review
+    # judged the production code before the tests existed and is told never to
+    # look at tests; without this phase no model ever reviewed them.
+    # Skipped by exception (unit_test_review.skip_reason): unit_testing skipped,
+    # unit_tests: none, listed in skip_phases, or no test file written.
+    # Named unit_test_review (not test_review) so a later functional-test review
+    # can sit beside it.
+    Phase(
+        id="unit_test_review",
+        title="Unit test review (independent reviewer LLM, this run's tests only)",
+        kind=PhaseKind.MODEL,
+        # READ-ONLY on source and tests: the reviewer writes only its verdict.
+        allowed_writes=(".harness/**",),
+        required_artifact=".harness/unit-test-review.md",
+        # Same stale-verdict guard as code_review's review.md.
+        clear_before_run=(".harness/unit-test-review.md",),
+        human_gate=False,                           # harness-owned gate follows
+        max_iterations=8,
+        test_review_gate=True,                      # may loop back to unit_testing
     ),
     Phase(
         id="validation",
