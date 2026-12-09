@@ -43,7 +43,7 @@ max_coverage_retries: 2                  # coverage loopbacks before halting
 
 # ----------------------------------------------------------- 4. Unit-test mode (mode: unit-test only)
 unit_test:
-  scope: repo                            # repo | packages | classes
+  scope: repo                            # repo | packages | classes (blank or other value halts; a list the scope does not use halts)
   packages: []                           # scope packages = folders, e.g. [src/app/claims]
   classes: []                            # scope classes = files, e.g. [src/app/claims/claim.service.ts]
   exclude: []                            # extra globs to leave out

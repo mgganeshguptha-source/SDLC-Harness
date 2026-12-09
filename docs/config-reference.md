@@ -132,6 +132,16 @@ author marks STALE be repaired (its class goes first; the repair must pass and
 is reviewed). Karma/Jest cannot list failing tests individually, so a failing
 frontend base halts before any phase. Refused when `unit_tests: none`.
 
+`scope` is `repo`, `packages` or `classes` (letter case ignored). Any other
+value halts at init, and so does a `scope:` key left blank; leave the key out to
+mean `repo`.
+
+The scope must match the list filled in: `scope: repo` with `packages` or
+`classes` set, or `scope: packages` with `classes` set (and the reverse), halts
+at init before any build or model call. Fix the scope or empty the unused list.
+The workflow's `test_targets` input overrides all three for one run, so this
+check does not apply to such a run.
+
 ## 5. Models and timeouts
 
 - Use only models the run's **model** credential can call (the list differs per
