@@ -303,6 +303,84 @@ def _surefire_failures(repo_root: Path, log=print, max_chars: int = 4000,
     return joined
 
 
+# Gradle writes JUnit XML per test class here (one folder per test task, e.g.
+# build/test-results/test/). Its console output on a red test says only "There
+# were failing tests. See the report at: ..." — the assertion and stack trace
+# live in these files.
+_GRADLE_RESULT_GLOB = "build/test-results/*/TEST-*.xml"
+_GRADLE_FAIL_MARKERS = ("there were failing tests", "build/test-results",
+                        "build/reports/tests/")
+
+
+def _gradle_test_failures(repo_root: Path, log=print, max_chars: int = 4000,
+                          only_classes: set | None = None,
+                          since: float | None = None) -> str:
+    """Failing-test detail from Gradle's JUnit XML results.
+
+    Same shape and caps as _surefire_failures: one block per failing test with
+    its message and a condensed stack trace. `since` leaves out result files an
+    earlier build wrote (a test_command without `clean` keeps them)."""
+    import xml.etree.ElementTree as ET
+    try:
+        files = sorted(Path(repo_root).rglob(_GRADLE_RESULT_GLOB))
+    except Exception:
+        return ""
+    chunks: list[str] = []
+    for f in files:
+        if "node_modules" in f.parts or ".harness" in f.parts:
+            continue
+        try:
+            if since is not None and f.stat().st_mtime < since - 2:
+                continue
+            suite = ET.parse(str(f)).getroot()
+        except Exception:
+            continue
+        for tc in suite.iter("testcase"):
+            cls = tc.get("classname") or suite.get("name") or ""
+            if only_classes is not None and cls not in only_classes:
+                continue
+            bad = tc.find("failure")
+            if bad is None:
+                bad = tc.find("error")
+            if bad is None:
+                continue
+            kind = "FAILURE" if bad.tag == "failure" else "ERROR"
+            msg = (bad.get("message") or "").strip()
+            trace = (bad.text or "").strip()
+            causes = _root_causes(trace)
+            head = ("ROOT CAUSE: " + " | ".join(causes) + "\n") if causes else ""
+            body = _condense_report(trace) if trace else msg
+            if msg and msg not in body:
+                body = msg + "\n" + body
+            chunks.append(f"### {cls}#{tc.get('name') or ''} <<< {kind}!\n{head}{body}")
+    if not chunks:
+        return ""
+    joined = "\n\n".join(chunks)
+    if len(joined) > max_chars:
+        joined = joined[:max_chars] + "\n... [truncated by harness]"
+    log(f"  [harness] attached failing-test detail for {len(chunks)} test(s) "
+        f"from Gradle test results")
+    return joined
+
+
+def _failing_test_detail(repo_root: Path, out: str, log=print,
+                         only_classes: set | None = None,
+                         since: float | None = None) -> tuple:
+    """(label, detail) for a red build: surefire reports for Maven, JUnit XML
+    results for Gradle. ('', '') when neither has anything."""
+    low = (out or "").lower()
+    if "surefire-reports" in low or only_classes is not None:
+        d = _surefire_failures(repo_root, log=log, only_classes=only_classes)
+        if d:
+            return "surefire-reports", d
+    if any(m in low for m in _GRADLE_FAIL_MARKERS) or only_classes is not None:
+        d = _gradle_test_failures(repo_root, log=log, only_classes=only_classes,
+                                  since=since)
+        if d:
+            return "Gradle test results", d
+    return "", ""
+
+
 # ---- ENVIRONMENT SIGNATURES ----
 # Failures that no coding or unit_testing phase can fix, because the cause is not
 # in src/main or src/test. Each group has its own remedy, printed in the halt
@@ -1001,10 +1079,11 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
     # burned every retry speculating (e.g. "switching to @Slf4j avoids missing
     # Log4j classes at test runtime") because it never saw the actual error.
     # Pull the failure detail out of the reports and attach it to the feedback.
-    if proc.returncode != 0 and "surefire-reports" in out:
-        detail = _surefire_failures(repo_root, log=log)
+    # Gradle: the same detail is in build/test-results/*/TEST-*.xml.
+    if proc.returncode != 0:
+        _src, detail = _failing_test_detail(repo_root, out, log=log, since=_started)
         if detail:
-            tail = tail + "\n\n--- FAILING TEST DETAIL (from surefire-reports) ---\n" + detail
+            tail = tail + f"\n\n--- FAILING TEST DETAIL (from {_src}) ---\n" + detail
 
     passed = proc.returncode == 0
 
@@ -1020,10 +1099,11 @@ def run_validation(repo_root: Path, harness_dir: Path, log=print,
             # Tests that pass on the base branch (or are new) fail now.
             passed = False
             tail = _BL.failure_lines(_new, len(_tolerated), _tests_seen)
-            _detail = _surefire_failures(repo_root, log=log,
-                                         only_classes={_BL.class_of(t) for t in _new})
+            _src, _detail = _failing_test_detail(
+                repo_root, out, log=log,
+                only_classes={_BL.class_of(t) for t in _new}, since=_started)
             if _detail:
-                tail += "\n\n--- FAILING TEST DETAIL (from surefire-reports) ---\n" + _detail
+                tail += f"\n\n--- FAILING TEST DETAIL (from {_src}) ---\n" + _detail
             log(f"  ! {len(_new)} test(s) fail that do not fail on the base branch; "
                 f"{len(_tolerated)} already-failing test(s) ignored")
         elif passed and _tolerated:

@@ -68,7 +68,9 @@ RECORD_SCHEMA = 1
 IGNORE_FLAG = "-Dmaven.test.failure.ignore=true"
 PR_MARKER = "<!-- harness:baseline-failing-tests -->"
 _REPORT_GLOBS = ("target/surefire-reports/TEST-*.xml",
-                 "target/failsafe-reports/TEST-*.xml")
+                 "target/failsafe-reports/TEST-*.xml",
+                 # Gradle: same JUnit XML format, one folder per test task
+                 "build/test-results/*/TEST-*.xml")
 _SKIP_PARTS = {"node_modules", ".harness", ".git"}
 # How many test ids a prompt or a halt message lists before "... and N more".
 _LIST_CAP = 40
@@ -91,7 +93,8 @@ def tolerant_env(env: dict | None = None) -> dict:
 
 # --------------------------------------------------------------- test results
 def read_test_results(repo_root, since: float | None = None) -> tuple[list, int]:
-    """(failing test ids, number of tests seen) from surefire/failsafe XML.
+    """(failing test ids, number of tests seen) from surefire/failsafe XML
+    (Maven) or build/test-results (Gradle).
 
     A test id is '<class>#<method>'. `since` (a time.time() value) leaves out
     reports an earlier build wrote: a test_command without `clean` keeps old
