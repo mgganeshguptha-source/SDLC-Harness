@@ -125,6 +125,13 @@ _FAILING_IN = re.compile(r"<<<\s*(?:FAILURE|ERROR)!\s*--\s*in\s+([\w$.]+)")
 _FAILING_METHOD = re.compile(r"^\[ERROR\]\s+([\w$.]+)\.([\w$]+)\s+--\s+Time elapsed",
                              re.MULTILINE)
 _FAILING_SUMMARY = re.compile(r"^\[ERROR\]\s+([A-Z][\w$]*)\.([\w$]+):\d+", re.MULTILINE)
+# Gradle console: "OverlayUtilTest > twinsLayan_assignsIds() FAILED", and for a
+# parameterized test "OverlayUtilTest > m(long) > com.x.OverlayUtilTest.m(long)[1]
+# FAILED". Without this a Gradle repo never reported its failing tests, so the
+# "only this run's tests fail" protection below never applied (OP014-41576).
+_GRADLE_FAILING = re.compile(
+    r"^\s*([A-Za-z_][\w$.]*)\s+>\s+([A-Za-z_][\w$]*)\s*(?:\([^)]*\))?"
+    r"(?:\s+>[^\n]*?)?\s+FAILED\s*$", re.MULTILINE)
 
 
 def _test_class_names(repo_root) -> tuple[set, set]:
@@ -196,6 +203,8 @@ def _failing_test_classes(output: str) -> list:
         names.add(m.group(1).rsplit(".", 1)[-1])
     for m in _FAILING_SUMMARY.finditer(text):
         names.add(m.group(1))
+    for m in _GRADLE_FAILING.finditer(text):
+        names.add(m.group(1).rsplit(".", 1)[-1])
     return sorted(n for n in names if n and n[0].isupper())
 
 
@@ -208,6 +217,8 @@ def _failing_test_methods(output: str) -> list:
     if not out:
         for m in _FAILING_SUMMARY.finditer(text):
             out.append(f"{m.group(1)}.{m.group(2)}")
+    for m in _GRADLE_FAILING.finditer(text):
+        out.append(f"{m.group(1).rsplit('.', 1)[-1]}.{m.group(2)}")
     return sorted(dict.fromkeys(out))
 
 
@@ -225,6 +236,44 @@ def _tests_written_this_run(repo_root) -> set:
             name = Path(f).name
             out.add(name[:-8] if name.endswith(".spec.ts") else Path(f).stem)
     return out
+
+
+def _failing_tests_all_new(repo_root, failing_methods: list) -> bool:
+    """True when EVERY failing test method was added by this run: its test file
+    is new on this branch, or the method name does not appear in the base
+    branch's version of that file. False when any failing test already existed
+    (a pre-existing test going red is a real regression signal, so production
+    code stays a candidate), or when it cannot be determined.
+
+    Method level, not class level: unit_testing usually extends an existing test
+    class, so "the class changed" would also cover an old test that the new
+    production code broke (OP014-41576 extended OverlayUtilTest)."""
+    if not failing_methods:
+        return False
+    try:
+        import handoff as _HO
+        base = _HO.base_ref_from_env()
+        changed = _HO.changed_files(Path(repo_root), base)
+        mb = _HO._git(Path(repo_root), "merge-base", base, "HEAD") if base else ""
+    except Exception:
+        return False
+    if not mb:
+        return False
+    by_class = {}
+    for f in changed:
+        if "/src/test/" in f"/{f}" and f.endswith((".java", ".kt")):
+            by_class.setdefault(Path(f).stem, []).append(f)
+    base_text = {}
+    for fm in failing_methods:
+        cls, _, meth = fm.rpartition(".")
+        if not cls or not meth or cls not in by_class:
+            return False              # failing test in a file this run did not touch
+        for f in by_class[cls]:
+            if f not in base_text:
+                base_text[f] = _HO._git(Path(repo_root), "show", f"{mb}:{f}")
+            if base_text[f] and re.search(r"\b" + re.escape(meth) + r"\s*\(", base_text[f]):
+                return False          # the method existed on the base branch
+    return True
 
 
 def _scope_detail(repo_root, run) -> str:
@@ -1978,6 +2027,19 @@ class StateMachine:
                     # tests the harness itself may have got wrong.
                     _only_new_tests = bool(_failing) and bool(_written) and \
                         set(_failing) <= _written
+                    # Stricter: every failing test METHOD is new in this run. Then
+                    # the red build is the new tests' problem until a person says
+                    # otherwise - they were written by a phase that cannot run
+                    # them, and often cannot see all of the code (OP014-41576:
+                    # 13 new tests failed on Mockito stubbing; the failure was
+                    # sent to coding, which removed a production null-check to
+                    # make them pass). Production code is never changed to fit
+                    # tests this run invented; a pre-existing test going red
+                    # still follows the normal routing.
+                    _new_methods_only = (not _ut_mode) and _failing_tests_all_new(
+                        self.repo_root, _failing_test_methods(vr.output_tail))
+                    if _new_methods_only:
+                        test_side = True
 
                     # ALTERNATE ON REPEAT. A failing test can be the fault of
                     # either side, and no heuristic reads a stack trace reliably
@@ -1993,6 +2055,15 @@ class StateMachine:
                         # Production code is frozen: every red build is the
                         # tests' to fix, and there is no other side to try.
                         test_side = True
+                    elif _new_methods_only:
+                        # Stay on the test side for every retry; never alternate
+                        # to coding. When the budget runs out, a person decides.
+                        self.log("  [harness] every failing test was written by this run — "
+                                 "routing to the test side; production code is not "
+                                 "changed to fit new tests")
+                        if run.validation_attempts > cfg.max_build_test_fix_retries:
+                            self._halt_new_tests_red(run, cfg, vr, _failing)
+                            return run
                     elif _prev and _prev == _would_be and run.validation_attempts > 1:
                         # NEVER flip from the test side to production when every
                         # failing test is one this run wrote. The test author has

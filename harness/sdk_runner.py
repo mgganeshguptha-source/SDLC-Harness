@@ -649,6 +649,28 @@ def _load_capability_layer(repo_root: Path, phase: Phase,
 # ---------------------------------------------------------------------------
 
 _DOSSIER_FILE_CAP = 40_000    # chars per inlined file
+
+# Paths unit_testing may never read even inside the repository.
+_SECRET_NAME = re.compile(
+    r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_rsa.*|"
+    r"credentials(\.\w+)?|secrets?(\.\w+)?)$", re.IGNORECASE)
+
+
+def _source_readable_for_tests(target: str, repo_root) -> bool:
+    """True when unit_testing may read `target`: a file inside the repository,
+    not under .git or node_modules, and not a secrets/key file."""
+    try:
+        root = Path(repo_root).resolve()
+        p = Path(target)
+        p = (p if p.is_absolute() else root / p).resolve()
+        rel = p.relative_to(root).as_posix()
+    except Exception:
+        return False
+    parts = set(rel.split("/"))
+    if parts & {".git", "node_modules"}:
+        return False
+    return not _SECRET_NAME.search(rel)
+
 _DOSSIER_TOTAL_CAP = 200_000  # chars for the whole dossier (~50K tokens)
 
 
@@ -882,7 +904,7 @@ def _build_unittest_dossier(repo_root: Path, log=print,
         except Exception:
             continue
         if len(text) > _DOSSIER_FILE_CAP:
-            text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached]"
+            text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached. Read the file itself for the rest.]"
         parts.append(f"--- PRODUCTION CODE UNDER TEST (full current content): {rel} ---\n{text}")
 
     # The test classpath, read from the build files (test_deps.py). The agent
@@ -926,7 +948,7 @@ def _build_unittest_dossier(repo_root: Path, log=print,
             except Exception:
                 continue
             if len(text) > _DOSSIER_FILE_CAP:
-                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached]"
+                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached. Read the file itself for the rest.]"
             parts.append(
                 f"--- EXISTING TEST IN THE SAME FOLDER (follow these conventions): {rel_f} ---\n{text}"
             )
@@ -971,7 +993,7 @@ def _build_unittest_dossier(repo_root: Path, log=print,
             except Exception:
                 continue
             if len(text) > _DOSSIER_FILE_CAP:
-                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached]"
+                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached. Read the file itself for the rest.]"
             rel_f = f.relative_to(repo_root).as_posix()
             parts.append(
                 f"--- EXISTING TEST CLASS FOR THE CODE UNDER TEST (add your tests to THIS "
@@ -994,7 +1016,7 @@ def _build_unittest_dossier(repo_root: Path, log=print,
             except Exception:
                 continue
             if len(text) > _DOSSIER_FILE_CAP:
-                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached]"
+                text = text[:_DOSSIER_FILE_CAP] + "\n... [TRUNCATED by harness — file cap reached. Read the file itself for the rest.]"
             rel_f = f.relative_to(repo_root).as_posix()
             parts.append(
                 f"--- EXISTING TEST IN THE SAME PACKAGE (follow these conventions): {rel_f} ---\n{text}"
@@ -1018,7 +1040,7 @@ def _build_unittest_dossier(repo_root: Path, log=print,
         return None
     dossier = "\n\n".join(parts)
     if len(dossier) > _DOSSIER_TOTAL_CAP:
-        dossier = dossier[:_DOSSIER_TOTAL_CAP] + "\n... [TRUNCATED by harness — dossier cap reached]"
+        dossier = dossier[:_DOSSIER_TOTAL_CAP] + "\n... [TRUNCATED by harness — dossier cap reached. Read the files themselves for the rest.]"
     log(f"  [unit_testing] context dossier: {len(changed)} file(s) under test, "
         f"{len(dossier)} chars inlined (incl. sibling tests + test-tree listing)")
     return dossier
@@ -1223,6 +1245,14 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         f"without that way, so an existing safeguard is skipped. Name the existing "
         f"method or pattern to use. Two correct styles of the same logic, where nothing "
         f"is skipped, are NOT reuse — that is a [NOTE].\n"
+        f"    (g) SCOPE — a change to production BEHAVIOUR that the plan does not "
+        f"describe and no acceptance criterion needs: above all an existing guard, "
+        f"null-check, validation or filter removed or relaxed (e.g. a `x != null` "
+        f"condition deleted), or logic changed in a method the plan does not name. "
+        f"Blocking even when it looks harmless or makes tests pass: name the change "
+        f"and ask for it to be reverted or added to the plan by a person. A change the "
+        f"plan describes, and a pure refactor with identical behaviour, are NOT "
+        f"SCOPE.\n"
         f"  Everything else is a [NOTE] and MUST NOT trigger CHANGES_REQUESTED. In "
         f"particular these are NON-BLOCKING, no matter how strongly you feel:\n"
         f"    - style, formatting, naming, or import order;\n"
@@ -1291,10 +1321,13 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"already in it; do not create a second test class for the same code. "
             f"Create a new test class only when no such section is present, or the "
             f"plan names a new one.\n"
-            f"Do NOT read, list, glob, or search other files — exploratory reads are "
-            f"DENIED in this phase. The one exception: you may open a test file under "
-            f"{src_test} that you are about to edit. Do not ask for more files; "
-            f"nothing else is in scope. Write the tests immediately.\n\n"
+            f"Start from the material below. You MAY also open (read-only) any file in "
+            f"the repository you need in order to test correctly: the rest of a class "
+            f"whose inlined copy is marked TRUNCATED, and the classes you mock or build "
+            f"(domain objects, generated/XML-binding classes, DTOs) — check their real "
+            f"constructors, setters and return types instead of guessing. Do not browse "
+            f"beyond that. You cannot compile or run anything, so a mock or a setter you "
+            f"have not seen in the source is the most common reason new tests fail.\n\n"
             f"================ TEST CONTEXT (inlined by harness) ================\n\n"
             f"{unittest_dossier}\n\n"
             f"================ END TEST CONTEXT ================\n"
@@ -2161,6 +2194,16 @@ class SdkAgentRunner:
                 # the whole phase.
                 if not target:
                     self.log("  . read approved (path not reported by SDK — failing open)")
+                    return PermissionDecisionApproveOnce()
+                # unit_testing writes tests for code it must be able to SEE. The
+                # inlined copy of a large class is cut at _DOSSIER_FILE_CAP, and the
+                # types it has to mock (generated XML classes, domain objects) are
+                # not inlined at all. Denying those reads made it write tests blind
+                # (OP014-41576: 14 tests guessed the mocks, all failed). Reading is
+                # read-only and confined to the repository.
+                if phase.id == "unit_testing" and _source_readable_for_tests(
+                        target, repo_root):
+                    self.log(f"  . read approved (unit_testing: code under test): {target}")
                     return PermissionDecisionApproveOnce()
                 self.log(f"  ! read denied (push-mode {phase.id}): {target}")
                 return PermissionDecisionReject(

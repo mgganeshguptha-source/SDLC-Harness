@@ -394,6 +394,13 @@ class HarnessConfig:
     #   "changed" => gate ONLY on the classes the coding phase wrote this run
     #                (per-change coverage — "did MY change get tested").
     #   "global"  => gate on the whole module (legacy behaviour).
+    #   "changed_lines" => only the lines this run added or changed in those
+    #                classes (Java/JaCoCo: needs the JaCoCo XML report next to the
+    #                CSV - Maven's jacoco:report writes jacoco.xml by default;
+    #                jacococli needs --xml). Falls back to "changed" when no XML
+    #                is found. Frontend (Istanbul) measures per changed file.
+    #                Use it on large existing classes, where "the changed class"
+    #                is mostly code the story never touched.
     coverage_scope: str = "changed"
     # On a coverage MISS (tests pass but coverage below threshold), loop back to
     # THIS phase to add more tests. Distinct from validation_loopback_phase, which

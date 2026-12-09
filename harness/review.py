@@ -63,6 +63,12 @@ _BLOCKING_CLASSES = {
     # existing handling (OP018-6426: invokeGetBinaryRequest added next to
     # invokeGetRequest; WrappedResponse null-check skipped). Style is NOT reuse.
     "REUSE",
+    # A production behaviour change the plan does not describe and no acceptance
+    # criterion needs - above all an existing guard, null-check or validation
+    # removed or relaxed. OP014-41576: coding removed
+    # `member.getSourceSystem() != null` to make new tests pass; the reviewer saw
+    # it was unplanned but could only write a NOTE, and the change passed.
+    "SCOPE",
     # Unit-test mode only (the reviewer judges TESTS there, unit_test_mode.py).
     # A build-mode reviewer is never told about these two classes.
     "ASSERTION",        # a test that checks nothing (coverage without assertions)
@@ -82,6 +88,11 @@ _CLASS_ALIASES = {
     "DUPLICATE METHOD": "REUSE",
     "DUPLICATED CODE": "REUSE",
     "CODE REUSE": "REUSE",
+    "UNPLANNED": "SCOPE",
+    "UNPLANNED CHANGE": "SCOPE",
+    "SCOPE CREEP": "SCOPE",
+    "OUT OF SCOPE": "SCOPE",
+    "OUT-OF-SCOPE": "SCOPE",
     "ASSERTIONS": "ASSERTION",
     "NO ASSERTION": "ASSERTION",
     "FLAKY": "ISOLATION",
