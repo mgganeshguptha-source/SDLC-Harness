@@ -700,13 +700,27 @@ def unit_testing_task(run, rr: str, src_main: str, src_test: str, dossier: str |
     return text
 
 
-def review_rules(rr: str) -> str:
+def review_rules(rr: str, verdict_rel: str = ".harness/review.md",
+                 build_mode: bool = False) -> str:
+    """The reviewer's rules for judging unit TESTS. Unit-test mode (default):
+    tests for existing, unchanged code. build_mode: the unit_test_review phase
+    (unit_test_review.py) — tests for code this run changed, which code_review
+    has already judged."""
+    if build_mode:
+        who = (f"You are an INDEPENDENT reviewer of the UNIT TESTS this run wrote for "
+               f"the production change below. The production code was reviewed "
+               f"separately (code_review) and is not under review here; do not request "
+               f"production changes. Judge only whether the TESTS are sound. If a test "
+               f"shows that the production code looks wrong, write it as a [NOTE] "
+               f"starting 'SUSPECTED DEFECT:' (it goes to the PR for a person).\n")
+    else:
+        who = (f"You are an INDEPENDENT reviewer of UNIT TESTS that were written for existing "
+               f"production code. The production code did not change and is not under review; "
+               f"do not request production changes. Judge only whether the TESTS are sound.\n")
     return (
-        f"You are an INDEPENDENT reviewer of UNIT TESTS that were written for existing "
-        f"production code. The production code did not change and is not under review; "
-        f"do not request production changes. Judge only whether the TESTS are sound.\n"
+        who +
         f"Write the verdict to this EXACT path (parent .harness ALREADY EXISTS, shell "
-        f"disallowed): {rr}/.harness/review.md\n"
+        f"disallowed): {rr}/{verdict_rel}\n"
         f"  - First line MUST be:  VERDICT: PASS   or   VERDICT: CHANGES_REQUESTED\n"
         f"  - Each blocking problem on its own line:  [ISSUE]: (<CLASS>) <test, method, "
         f"what is wrong, what to do>\n"
@@ -728,8 +742,9 @@ def review_rules(rr: str) -> str:
         f"there are are [NOTE]s. Coverage is measured by the harness: never block on it.\n"
         f"  Each [ISSUE] MUST start with its class in parentheses. If you cannot name a "
         f"blocking class, it is a [NOTE]. If the tests are sound, the verdict is PASS.\n"
-        f"MANDATORY: write review.md on THIS attempt as a full overwrite; an existing file "
-        f"is from an earlier attempt and is stale. Write ONLY {rr}/.harness/review.md."
+        f"MANDATORY: write {verdict_rel.rsplit('/', 1)[-1]} on THIS attempt as a full "
+        f"overwrite; an existing file is from an earlier attempt and is stale. Write "
+        f"ONLY {rr}/{verdict_rel}."
     )
 
 

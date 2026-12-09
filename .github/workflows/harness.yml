@@ -55,7 +55,7 @@ on:
       mode:
         description: >-
           build (default): story -> context -> plan -> code -> review -> tests
-          -> PR with the code change. analysis: bug-fix analysis only — reads
+          -> test review -> AC validation -> PR with the code change. analysis: bug-fix analysis only — reads
           the bug report (stories/<feature_id>.md plus its evidence in
           stories/<feature_id>/) and the code, and opens a PR that holds ONE
           file, the root-cause and impact document with a suggested fix and

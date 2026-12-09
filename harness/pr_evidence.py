@@ -257,13 +257,50 @@ def evidence_lines(repo_root, run) -> list:
     except Exception:
         pass
 
+    # ---- unit test review (build mode, unit_test_review.py) ----
+    try:
+        import review as _RVu
+        import unit_test_review as _UTRe
+        uf = root / _UTRe.VERDICT_FILE
+        if uf.is_file() and "unit_test_review" in (getattr(run, "completed_phases", None) or []):
+            r = _RVu.parse_review(uf)
+            loops = int(getattr(run, "unit_test_review_attempts", 0) or 0)
+            line = f"**Unit test review (AI reviewer):** `{r.verdict or 'NO VERDICT'}`"
+            if loops:
+                line += (f" after {loops} loop-back{'s' if loops != 1 else ''} "
+                         "(since the run started or was last resumed)")
+            out += [line + ". Full review: `unit-test-review.md` in the audit folder.", ""]
+            notes = list(r.advisory or [])
+            if not notes:
+                try:
+                    notes = [n.strip() for n in _RVu._NOTE.findall(
+                        uf.read_text(encoding="utf-8", errors="replace")) if n.strip()]
+                except Exception:
+                    notes = []
+            defects = [n for n in notes if n.upper().startswith("SUSPECTED DEFECT")]
+            others = [n for n in notes if n not in defects]
+            if defects:
+                out.append("**Possible production defects the tests point to** — not "
+                           "fixed by the harness; please check:")
+                out += [f"- {_md(n)}" for n in defects[:MAX_NOTES]]
+                out.append("")
+            if others:
+                out.append("Non-blocking notes from the test reviewer, for your judgement:")
+                out += [f"- {_md(n)}" for n in others[:MAX_NOTES]]
+                if len(others) > MAX_NOTES:
+                    out.append(f"- ... and {len(others) - MAX_NOTES} more in unit-test-review.md")
+                out.append("")
+    except Exception:
+        pass
+
     # ---- gate loop-backs ----
     loops = [(n, int(getattr(run, a, 0) or 0)) for n, a in (
         ("build", "validation_attempts"), ("compile check", "compile_attempts"),
         ("acceptance criteria", "ac_attempts"),
         ("unverified criteria, tests added", "ac_test_attempts"),
         ("coverage", "coverage_attempts"),
-        ("plan scope", "scope_attempts"))]
+        ("plan scope", "scope_attempts"),
+        ("unit test review", "unit_test_review_attempts"))]
     loops = [(n, c) for n, c in loops if c]
     if loops:
         out += ["**Gates that sent work back before passing** (since the run "

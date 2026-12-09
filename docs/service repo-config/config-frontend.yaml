@@ -30,7 +30,7 @@ pre_validation_command: ""               # fixed formatter before validation, e.
 
 # ----------------------------------------------------------- 3. Unit tests and coverage
 unit_tests: required                     # required | none (no test set-up: skips unit_testing + coverage, no tests written)
-skip_phases: ["unit_testing"]            # Mode B: AI writes no tests (build gate still runs) | Mode A/C: []
+skip_phases: ["unit_testing"]            # Mode B: AI writes no tests (build gate still runs; unit_test_review skipped too) | Mode A/C: []
 min_coverage: 0                          # Mode B: 0 = gate off | Mode A: 0.90 | Mode C: 0.80 (changed files)
 coverage_scope: "changed"                # changed = files this run wrote | global = whole project
 coverage_metric: "LINE"                  # LINE | BRANCH | INSTRUCTION | METHOD (Istanbul lines/branches/statements/functions)
@@ -55,7 +55,7 @@ unit_test:
 
 # ----------------------------------------------------------- 5. Models and timeouts
 model: "auto"                            # default model; "auto" = Copilot picks; check names with list_models.py
-phase_models:                            # per-phase overrides (code_review uses review_model)
+phase_models:                            # per-phase overrides (code_review uses review_model; unit_test_review too unless set here)
   repo_instructions: "gpt-5.3-codex"     # pinned: first-run output reproducible
   context: "claude-opus-5.5"             # clarification quality matters most
   coding: "gpt-5.3-codex"
@@ -77,6 +77,7 @@ phase_skills:                            # REPLACES the engine default: list eve
   coding:        ["security-review-backend", "security-review-angular"]   # per-stack; skill_stacks keeps this repo's
   code_review:   ["security-review-backend", "security-review-angular", "review-angular-code"]
   unit_testing:  []
+  unit_test_review: []                   # reviews the tests this run wrote; production review skills would misdirect it
   validation:    ["build-validation"]
   documentation: ["build-contract"]      # contract hand-off for the next story
   raise_pr:      ["pr-description"]      # PR body; the engine appends Evidence
@@ -88,6 +89,7 @@ phase_file_scope:                        # REPLACES the default: Angular instruc
   coding:        ["src/app/**"]
   code_review:   ["src/app/**"]
   unit_testing:  ["src/app/**/*.spec.ts"]
+  unit_test_review: ["src/app/**/*.spec.ts"]
   validation:    ["src/app/**"]
   documentation: ["docs/**"]
   raise_pr:      []
@@ -105,6 +107,7 @@ dependency_gate: true                    # story must have the "Requires a new o
 max_phase_runs: 3                        # global cap: runs of any one phase, all loops combined
 review_loopback_phase: "coding"          # where a review miss goes
 max_review_retries: 2
+max_unit_test_review_retries: 2          # unit_test_review findings sent back to unit_testing
 ac_loopback_phase: "coding"              # where a NOT_MET criterion goes
 max_ac_retries: 2
 max_unverifiable_test_retries: 1         # TEST-resolvable criteria sent to unit_testing

@@ -237,7 +237,10 @@ def test_no_request_means_one_pass(tmp_path, server):
     ex, run, _ = _run(tmp_path, "nothing asked")
     assert run.reference_repos == []
     assert ex.calls.count("context") == 1
-    assert run.status == "halted"          # the [BLOCKER] gate still works
+    # No reference-repo request: the reference-repo gate never stops the run.
+    # (This used to assert a halt that came from a malformed review.md stub in
+    # test_state_machine, not from the [BLOCKER] line.)
+    assert run.halt_gate != "reference_repo"
 
 
 def test_unlisted_repo_halts(tmp_path, server):

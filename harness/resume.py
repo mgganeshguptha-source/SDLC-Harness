@@ -95,6 +95,7 @@ def rewind(run: RunState, start_phase: str, log=print) -> RunState:
     # A human intervention is a fresh attempt: the caps that stopped the run must
     # not immediately stop it again before the agent sees the fix.
     run.review_attempts = 0
+    run.unit_test_review_attempts = 0
     run.validation_attempts = 0
     run.coverage_attempts = 0
     run.scope_attempts = 0

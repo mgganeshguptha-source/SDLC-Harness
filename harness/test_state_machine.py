@@ -52,7 +52,7 @@ def _context_body(clarifications=False, design="NO", feasibility="GO", blocker=N
 _ARTIFACTS = {
     ".harness/design.md": "# Design\n\n## Decisions\n### D1 - approach\n**Serves:** AC-1\n",
     ".harness/prompt-steps.md": "# Plan\n\n## Acceptance criteria coverage\n| AC-1 | Step 1 |\n",
-    ".harness/review.md": "# Review\n\n**VERDICT: PASS**\nNo blocking issues.\n",
+    ".harness/review.md": "VERDICT: PASS\nNo blocking issues.\n",
     ".harness/validation.md": "# Validation\n\n**VERDICT: PASS**\n\n### AC-1 - MET\nEvidence: stub.\n",
 }
 
@@ -326,7 +326,9 @@ def test_every_phase_has_a_task_prompt():
     import inspect
     import sdk_runner
     src = inspect.getsource(sdk_runner._phase_instruction)
-    missing = [pid for pid in PHASE_IDS if f'"{pid}": (' not in src]
+    # A prompt is either inline ("id": (...)) or a variable built above
+    # ("code_review": code_review_task).
+    missing = [pid for pid in PHASE_IDS if f'"{pid}":' not in src]
     assert not missing, f"phases with no task prompt: {missing}"
 
 

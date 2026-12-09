@@ -79,8 +79,13 @@ uses the engine default (`harness/config.py`).
   write tests and stops JUnit/Mockito rows halting the plan (README:
   "Repos with no unit-test set-up"). Analysis runs read it too (this repo and
   committed configs of cloned repos) and write manual checks for those repos.
-- **`skip_phases`** — only `unit_testing` may be skipped: the AI writes no tests
-  but the build gate still runs.
+- **`skip_phases`** — `unit_testing` and `unit_test_review` may be skipped.
+  Skipping `unit_testing`: the AI writes no tests but the build gate still runs
+  (and `unit_test_review` is skipped with it). Skipping `unit_test_review`: the
+  tests the run wrote are not reviewed by a model.
+- **`max_unit_test_review_retries`** — (default 2) how many times the
+  `unit_test_review` gate may send the tests back to `unit_testing` before the
+  run halts (gate `unit_test_review`). Separate from `max_review_retries`.
 - **`min_coverage`** — fraction on the changed classes (0.90 = 90%); 0 = gate off.
   Frontend: read from the Istanbul summary; only TypeScript counts, a
   templates/styles-only change counts as covered.
@@ -150,6 +155,9 @@ check does not apply to such a run.
   unavailable model fails the first phase with `Model "<name>" is not available`.
 - `auto` lets Copilot pick per task, billed at the chosen model's rate. Pin
   phases that need a consistent judge.
+- **`unit_test_review` model** — `phase_models.unit_test_review` if set, else
+  `review_model`, else `model`. Should differ from the `unit_testing` model (the
+  log warns when it does not).
 - **`review_model`** — set here, not in `phase_models`; should differ from the
   coding model (same is allowed, with a warning).
 - **`phase_timeout`** — a phase cut off usually leaves no artifact, so the run

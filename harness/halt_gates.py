@@ -33,6 +33,7 @@ FEASIBILITY = "feasibility"          # classified [BLOCKER]; this repo cannot bu
 WRITE_BOUNDARY = "write_boundary"    # a phase wrote outside its allowed paths
 SCOPE = "scope"                      # unplanned or duplicate class
 CODE_REVIEW = "code_review"          # reviewer verdict, retries exhausted
+UNIT_TEST_REVIEW = "unit_test_review"  # test reviewer verdict, retries exhausted
 COVERAGE = "coverage"                # below the coverage bar after retries
 TEST_BUILD = "test_build"            # compilation or test failure after retries
 AC_CONFORMANCE = "ac_conformance"    # acceptance criteria NOT_MET after retries
@@ -76,7 +77,7 @@ CONFIG_ERROR = "config_error"        # bad config, missing wrapper, bad paths
 OTHER = "other"                      # unmapped; halt_detail carries the text
 
 HALT_GATES = frozenset({
-    CLARIFICATION, FEASIBILITY, WRITE_BOUNDARY, SCOPE, CODE_REVIEW,
+    CLARIFICATION, FEASIBILITY, WRITE_BOUNDARY, SCOPE, CODE_REVIEW, UNIT_TEST_REVIEW,
     COVERAGE, TEST_BUILD, AC_CONFORMANCE, ARTIFACT_MISSING, ITERATION_CAP,
     PHASE_RUN_CAP, NO_TESTS, MANUAL_CHANGE_REQUIRED, INPUT_GUARD, DEPENDENCIES_MISSING,
     CONTRACT_MISSING, REFERENCE_REPO, RELEASE_SCOPE, BASELINE_BUILD, SDK_ERROR, CONFIG_ERROR,
@@ -94,6 +95,7 @@ LABELS = {
     WRITE_BOUNDARY: "Phase wrote outside its allowed paths",
     SCOPE: "Unplanned or duplicate code",
     CODE_REVIEW: "Code review requested changes",
+    UNIT_TEST_REVIEW: "Unit test review requested changes",
     COVERAGE: "Coverage below the required bar",
     TEST_BUILD: "Tests failed to build or pass",
     AC_CONFORMANCE: "Acceptance criteria not met",

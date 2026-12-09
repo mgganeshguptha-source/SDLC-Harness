@@ -35,7 +35,7 @@ structured reason for a human to adjudicate.
 
 ---
 
-## The ten phases
+## The eleven phases
 
 | # | Phase | What runs | May write | Required artifact |
 |---|-------|-----------|-----------|-------------------|
@@ -46,14 +46,29 @@ structured reason for a human to adjudicate.
 | 4 | `coding` | Production source only — main code | `src/main/**`, `.harness/**` | — |
 | 5 | `code_review` | An independent reviewer LLM inspects the change and writes a structured verdict | `.harness/**` | `.harness/review.md` |
 | 6 | `unit_testing` | Test source only — **main code is frozen** so tests can't be gamed by editing code. The harness runs the configured test command immediately after this phase. | `src/test/**`, `.harness/**` | — |
-| 7 | `validation` | AC conformance — an agent judges each acceptance criterion; the harness then parses the per-AC verdicts | `.harness/**` | `.harness/validation.md` |
-| 8 | `documentation` | Documentation for the change; records service rules from answered clarifications in `docs/decisions/` and adds them to `.github/copilot-instructions.md` (additions only) | `docs/**`, `.github/copilot-instructions.md`, `.harness/**` | — |
-| 9 | `raise_pr` | Opens the pull request | `.harness/**` | — |
+| 7 | `unit_test_review` | An independent reviewer LLM judges the **tests this run wrote** (not the production code, which `code_review` already judged); findings loop back to `unit_testing`. Skipped when there are no AI-written tests. | `.harness/**` | `.harness/unit-test-review.md` |
+| 8 | `validation` | AC conformance — an agent judges each acceptance criterion; the harness then parses the per-AC verdicts | `.harness/**` | `.harness/validation.md` |
+| 9 | `documentation` | Documentation for the change; records service rules from answered clarifications in `docs/decisions/` and adds them to `.github/copilot-instructions.md` (additions only) | `docs/**`, `.github/copilot-instructions.md`, `.harness/**` | — |
+| 10 | `raise_pr` | Opens the pull request | `.harness/**` | — |
 
 The configured test command (`mvn test` by default) is run by the **harness**, not
 the agent, immediately after the `unit_testing` phase — a non-zero exit halts the
-run before it can advance. The `validation` phase that follows is a separate,
-per-acceptance-criterion conformance check.
+run before it can advance. `unit_test_review` then reviews the tests that passed,
+and the `validation` phase after it is a separate, per-acceptance-criterion
+conformance check that can rely on reviewed tests as evidence.
+
+`unit_test_review` (build mode) blocks only on test problems — ASSERTION (a test
+that checks nothing), CORRECTNESS (a test that checks the wrong thing or accepts
+a likely bug), ISOLATION (network, database, files, sleeps, clock, order),
+SECURITY (data that looks like real personal data, secrets) and CONTRACT
+(reflection into private members, a weakened existing test; the reviewer sees
+the diff of any test that already existed). Everything else is a note. A test
+that points to a production defect is a note starting `SUSPECTED DEFECT:`, listed
+in the PR; this gate never sends work to `coding`. Its loopbacks have their own
+budget, `max_unit_test_review_retries` (default 2). It is skipped when
+`unit_testing` is skipped (`skip_phases`, `unit_tests: none`), when it is listed in
+`skip_phases`, or when the run wrote no test file. Unit-test mode does not use it:
+there `code_review` already reviews the tests.
 
 `design` is skipped when the `context` phase judges the story follows an existing
 pattern. This is the one branch point in the spine.
@@ -505,6 +520,7 @@ Flat package under `harness/`.
 | `phases.py` | The ten-phase spine, declared: each phase's name, allowed writes, artifact, iteration cap. Also the analysis-mode sequence and the helpers that pick a sequence by run mode |
 | `failing_tests.py` | Tests that already fail on the base branch: which belong to the batch, the triage file, the guard that puts back edits to them (unit-test mode) or marks them in the PR (build mode), the opt-in repair of `STALE` ones, and the reviewer's before/after view |
 | `unit_test_mode.py` | Unit-test mode: scope resolution and excludes, per-file coverage from JaCoCo / Istanbul, batch selection, the config overrides that send every loopback to `unit_testing`, its prompts, review dossier and PR coverage table |
+| `unit_test_review.py` | Build mode's `unit_test_review` phase: when it is skipped, its review material (tests this run wrote or changed, with diffs, and the production files it changed), prompt and loopback feedback |
 | `test_deps.py` | Test libraries a JVM module declares (Gradle test configurations, Maven test scope), read from the build files up to the repo root and put in the `unit_testing` prompt so the agent uses only what is on the test classpath |
 | `analysis.py` | Analysis mode: the analysis gate (open questions halt), the analysed-source stamp, publishing the document to the story folder, the PR body |
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |

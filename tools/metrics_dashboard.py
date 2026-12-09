@@ -42,7 +42,8 @@ import sys
 
 CANONICAL_PHASES = [
     "repo_instructions", "context", "design", "prompt_steps", "coding",
-    "code_review", "unit_testing", "validation", "documentation", "raise_pr",
+    "code_review", "unit_testing", "unit_test_review", "validation", "documentation",
+    "raise_pr",
 ]
 SKIP_FILENAMES = {"run-state.json", "run-summary.json"}
 TOLERANCE = 0.01
@@ -385,7 +386,7 @@ const DATA=/*__DATA__*/null;
 const META=DATA.meta, RUNS=DATA.runs, PH=META.phases;
 const LABEL={done:'Completed',halted:'Halted',needs_input:'Needs input'};
 const ICON={done:'✓',halted:'■',needs_input:'?'};
-const GATE={clarification:'Clarification',feasibility:'Not feasible in this repo',write_boundary:'Write outside allowed paths',scope:'Scope',code_review:'Code review',review:'Code review',coverage:'Coverage',test_build:'Build or tests',validation:'Build or tests',ac_conformance:'Acceptance criteria',ac:'Acceptance criteria',artifact_missing:'Phase produced no artifact',iteration_cap:'Turn budget used up',phase_run_cap:'Phase re-entered too often',no_tests:'No tests written',manual_change_required:'Manual change needed',input_guard:'Input guard (PII, type, size)',dependencies_missing:'Contract line missing in story',contract_missing:'Upstream contract missing',reference_repo:'Reference repo',baseline_build:'Base branch build',sdk_error:'SDK or sign-in failure',config_error:'Environment / config',plan_path:'Plan path',blocker:'Blocker',other:'Unclassified'};
+const GATE={clarification:'Clarification',feasibility:'Not feasible in this repo',write_boundary:'Write outside allowed paths',scope:'Scope',code_review:'Code review',unit_test_review:'Unit test review',review:'Code review',coverage:'Coverage',test_build:'Build or tests',validation:'Build or tests',ac_conformance:'Acceptance criteria',ac:'Acceptance criteria',artifact_missing:'Phase produced no artifact',iteration_cap:'Turn budget used up',phase_run_cap:'Phase re-entered too often',no_tests:'No tests written',manual_change_required:'Manual change needed',input_guard:'Input guard (PII, type, size)',dependencies_missing:'Contract line missing in story',contract_missing:'Upstream contract missing',reference_repo:'Reference repo',baseline_build:'Base branch build',sdk_error:'SDK or sign-in failure',config_error:'Environment / config',plan_path:'Plan path',blocker:'Blocker',other:'Unclassified'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const short=r=>r.indexOf('/')>=0?r.split('/').slice(1).join('/'):r;

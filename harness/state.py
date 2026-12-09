@@ -134,6 +134,9 @@ class RunState:
     # how many times the code-review gate has failed and looped back to coding
     # (independent budget from validation and coverage retries).
     review_attempts: int = 0
+    # how many times the unit-test review gate (build mode) has failed and looped
+    # back to unit_testing (independent budget, unit_test_review.py).
+    unit_test_review_attempts: int = 0
     # how many times the coding phase created production files the plan never
     # approved (scope gate). Bounded, then halt for a human.
     scope_attempts: int = 0

@@ -445,7 +445,7 @@ def prompt_block(run, phase_id: str) -> str:
             return _FT.unit_test_prompt(run, phase_id, ft)
     except Exception:
         pass
-    if phase_id in ("coding", "unit_testing", "code_review"):
+    if phase_id in ("coding", "unit_testing", "code_review", "unit_test_review"):
         lines = ["", "",
                  "TESTS THAT ALREADY FAIL ON THE BASE BRANCH (before any change by this run):"]
         lines += [f"  - {t}" for t in ft[:_LIST_CAP]]
@@ -460,6 +460,9 @@ def prompt_block(run, phase_id: str) -> str:
         if phase_id == "code_review":
             lines.append("A production change made only to make one of these tests "
                          "pass is out of scope: report it as an issue.")
+        if phase_id == "unit_test_review":
+            lines.append("An edit to one of these tests that loosens or removes an "
+                         "assertion is a (CONTRACT) issue.")
         return "\n".join(lines) + "\n"
     if phase_id in ("validation", "documentation", "raise_pr"):
         return ("\n\nBUILD NOTE: " + str(len(ft)) + " test(s) were already failing on the "

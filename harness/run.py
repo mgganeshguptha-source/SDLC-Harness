@@ -545,7 +545,8 @@ def cmd_collect_audit(args):
     # holds everything about the run.
     # bug-analysis.md: analysis mode's document (the published copy when the
     # analysis gate passed, the draft with its open questions when it halted).
-    for name in ("design.md", "prompt-steps.md", "review.md", "validation.md",
+    for name in ("design.md", "prompt-steps.md", "review.md", "unit-test-review.md",
+                 "validation.md",
                  "validation-report.txt", "pr-body.md", "capability-manifest.json",
                  "run-state.json", "blocked.md", "bug-analysis.md",
                  "unplanned-edits.patch"):
