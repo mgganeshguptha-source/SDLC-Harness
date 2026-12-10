@@ -440,6 +440,11 @@ Each gate sits between phases and is enforced by the engine, not the model.
   `ac-checklist` workflow (`docs/service repo-config/ac-checklist.yml`) fails on
   until every box is ticked. Make that check required in branch protection to
   block the merge.
+  Criteria tagged for another repository (`- AC-1 [repo: dx_other-service]: …`,
+  written by `analyze-bug` for a multi-repo fix) are left out of this gate and
+  listed in the PR as checked by that repository's own run; untagged criteria
+  belong to this repository. If every criterion is tagged for another
+  repository, the run halts right after `context`.
 
 ### Advisory vs blocking
 

@@ -224,6 +224,21 @@ def evidence_lines(repo_root, run) -> list:
                 out += [f"| {a} | {s} |" for a, s in sorted(rows, key=_key)]
                 out.append("")
             out += checklist_lines(v)
+            _other = getattr(v, "other_repo", {}) or {}
+            if _other:
+                _by = {}
+                for _a, _r in _other.items():
+                    _by.setdefault(_r, []).append(_a)
+                out += ["**Criteria for other repositories** (not checked in this PR; "
+                        "each is checked by that repository's own harness run):", ""]
+                def _acn(a):
+                    try:
+                        return [int(x) for x in a.split("-", 1)[1].split(".")]
+                    except Exception:
+                        return [10 ** 6]
+                out += [f"- {', '.join(sorted(acs, key=_acn))} → `{repo}`"
+                        for repo, acs in _by.items()]
+                out.append("")
     except Exception:
         pass
 
