@@ -67,8 +67,8 @@ that points to a production defect is a note starting `SUSPECTED DEFECT:`, liste
 in the PR; this gate never sends work to `coding`. Its loopbacks have their own
 budget, `max_unit_test_review_retries` (default 2). It is skipped when
 `unit_testing` is skipped (`skip_phases`, `unit_tests: none`), when it is listed in
-`skip_phases`, or when the run wrote no test file. Unit-test mode does not use it:
-there `code_review` already reviews the tests.
+`skip_phases`, or when the run wrote no test file. Unit-test mode runs the same
+phase as its review step (never skipped there).
 
 `design` is skipped when the `context` phase judges the story follows an existing
 pattern. This is the one branch point in the spine.
@@ -200,7 +200,15 @@ story file is needed: `feature_id` is the task id, and a story file named for it
 if present, is passed to the test author as task notes.
 
 Flow: **baseline build + coverage before** (no AI) → `unit_testing` → build +
-coverage gate → `code_review` (of the tests) → `raise_pr`.
+coverage gate → `unit_test_review` (of the tests) → `raise_pr`.
+
+The review step was called `code_review` in this mode until December 2026; it
+reviews tests, so it now has the same name as build mode's test review. Its
+verdict is `.harness/unit-test-review.md`, its retry budget
+`max_unit_test_review_retries` (default 2), its model
+`phase_models.unit_test_review`, else `review_model`, and its timeout
+`phase_timeouts.unit_test_review` (`phase_timeouts.code_review` no longer applies
+to this mode). A run started on the older engine resumes on the renamed phase.
 
 - **What to test** — the `unit_test:` block in `.harness/config.yaml`
   (`scope: repo | packages | classes`). The caller workflow template has no
@@ -463,7 +471,7 @@ There are three independent ceilings. All are real; each guards a different loop
 | Limit | Config / location | Counts | Default |
 |-------|-------------------|--------|---------|
 | Iteration cap | `max_iterations` per phase (`phases.py`) | inner agent attempts accumulated within one phase — a credit guard | 4–12, per phase |
-| Per-gate retry | `max_review_retries`, `max_ac_retries`, `max_coverage_retries` | loop-backs from a specific gate to its loopback phase | 2 each |
+| Per-gate retry | `max_review_retries`, `max_unit_test_review_retries`, `max_ac_retries`, `max_coverage_retries` | loop-backs from a specific gate to its loopback phase | 2 each |
 | Global cap | `max_phase_runs` | total phase runs across **all** loop types | 3 |
 
 The global cap is the outer bound across all loop types; the per-gate retries

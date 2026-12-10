@@ -284,7 +284,11 @@ ANALYSIS_PHASES = (
 # back to unit_testing. The phases are the build-mode Phase objects themselves,
 # so their write boundaries and gates are identical.
 _BY_ID = {p.id: p for p in PHASES}
-UNIT_TEST_PHASES = (_BY_ID["unit_testing"], _BY_ID["code_review"], _BY_ID["raise_pr"])
+# The review in this mode judges TESTS, so it is the unit_test_review phase (the
+# same phase build mode runs after unit_testing), not code_review. Run-state
+# files saved by an engine before this rename say "code_review": state.py maps
+# them on load (_migrate_unit_test_review).
+UNIT_TEST_PHASES = (_BY_ID["unit_testing"], _BY_ID["unit_test_review"], _BY_ID["raise_pr"])
 
 MODE_BUILD = "build"
 MODE_ANALYSIS = "analysis"

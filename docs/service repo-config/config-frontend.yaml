@@ -109,7 +109,7 @@ dependency_gate: true                    # story must have the "Requires a new o
 max_phase_runs: 3                        # global cap: runs of any one phase, all loops combined
 review_loopback_phase: "coding"          # where a review miss goes
 max_review_retries: 2
-max_unit_test_review_retries: 2          # unit_test_review findings sent back to unit_testing
+max_unit_test_review_retries: 2          # unit_test_review findings sent back to unit_testing (build and unit-test mode)
 ac_loopback_phase: "coding"              # where a NOT_MET criterion goes
 max_ac_retries: 2
 max_unverifiable_test_retries: 1         # TEST-resolvable criteria sent to unit_testing
