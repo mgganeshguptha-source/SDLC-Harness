@@ -72,6 +72,7 @@ phase_timeouts:                          # per-phase overrides (seconds)
 phase_skills:                            # REPLACES the engine default: list every phase; skill must exist in the toolkit
   repo_instructions: ["build-copilot-instructions-angular-frontend"]   # only when .github/copilot-instructions.md is missing
   context:       ["build-context"]       # analyze-service is for microservices: left out
+  bug_analysis:  ["analyze-bug"]         # analysis mode (mode: analysis) only
   prompt_steps:  ["build-prompt-steps"]
   design:        ["build-design"]
   coding:        ["security-review-backend", "security-review-angular"]   # per-stack; skill_stacks keeps this repo's
@@ -84,6 +85,7 @@ phase_skills:                            # REPLACES the engine default: list eve
 phase_file_scope:                        # REPLACES the default: Angular instructions use applyTo src/app/**; keep all phases
   repo_instructions: []
   context:       ["src/**"]
+  bug_analysis:  ["src/**"]              # analysis mode; same code as context
   prompt_steps:  ["src/**"]
   design:        ["src/app/**"]
   coding:        ["src/app/**"]
