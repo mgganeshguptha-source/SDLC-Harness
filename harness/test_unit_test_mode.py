@@ -64,10 +64,10 @@ def _run(**ut) -> RunState:
 
 # ------------------------------------------------------------------ spine
 def test_unit_test_spine_and_mode_names():
-    assert [p.id for p in phases_for("unit-test")] == ["unit_testing", "code_review", "raise_pr"]
+    assert [p.id for p in phases_for("unit-test")] == ["unit_testing", "unit_test_review", "raise_pr"]
     assert normalize_mode("unit_test") == MODE_UNIT_TEST
     assert normalize_mode("UNITTEST") == MODE_UNIT_TEST
-    assert next_phase("unit_testing", "unit-test").id == "code_review"
+    assert next_phase("unit_testing", "unit-test").id == "unit_test_review"
     assert next_phase("raise_pr", "unit-test") is None
     # build mode untouched
     assert [p.id for p in phases_for("build")][0] == "repo_instructions"
@@ -346,11 +346,11 @@ class _Exec:
 
     def run_phase(self, phase, run):
         self.calls.append(phase.id)
-        if phase.id == "code_review":
+        if phase.id == "unit_test_review":
             v = self.verdicts.pop(0) if self.verdicts else "PASS"
             body = ("VERDICT: PASS\n" if v == "PASS" else
                     "VERDICT: CHANGES_REQUESTED\n[ISSUE]: (ASSERTION) testFoo asserts nothing\n")
-            (self.repo_root / ".harness" / "review.md").write_text(body, encoding="utf-8")
+            (self.repo_root / ".harness" / "unit-test-review.md").write_text(body, encoding="utf-8")
         return ExitCode.OK
 
 
@@ -402,14 +402,14 @@ def test_happy_path(monkeypatch):
     sm, ex, run = _ut_setup(monkeypatch)
     run = _drive(sm, run)
     assert run.status == "done", (run.status, run.halt_reason, run.last_feedback)
-    assert ex.calls == ["unit_testing", "code_review", "raise_pr"]
+    assert ex.calls == ["unit_testing", "unit_test_review", "raise_pr"]
 
 
 def test_coverage_below_target_loops_back_to_unit_testing(monkeypatch):
     sm, ex, run = _ut_setup(monkeypatch, validations=[_VR(False, "coverage", "COVERAGE 40%")])
     run = _drive(sm, run)
     assert run.status == "done", (run.status, run.last_feedback)
-    assert ex.calls == ["unit_testing", "unit_testing", "code_review", "raise_pr"]
+    assert ex.calls == ["unit_testing", "unit_testing", "unit_test_review", "raise_pr"]
     assert run.coverage_attempts == 1
     assert "coding" not in ex.calls
 
@@ -420,7 +420,7 @@ def test_coverage_retries_exhausted_halts(monkeypatch):
     run = _drive(sm, run)
     assert run.status == "halted" and run.halt_gate == "coverage"
     assert ex.calls.count("unit_testing") == 3          # first pass + 2 retries
-    assert "code_review" not in ex.calls
+    assert "unit_test_review" not in ex.calls
 
 
 def test_red_build_goes_to_unit_testing_never_coding(monkeypatch):
@@ -438,7 +438,7 @@ def test_review_findings_loop_to_unit_testing(monkeypatch):
     sm, ex, run = _ut_setup(monkeypatch, verdicts=["CHANGES", "PASS"])
     run = _drive(sm, run)
     assert run.status == "done", (run.status, run.last_feedback)
-    assert ex.calls == ["unit_testing", "code_review", "unit_testing", "code_review", "raise_pr"]
+    assert ex.calls == ["unit_testing", "unit_test_review", "unit_testing", "unit_test_review", "raise_pr"]
 
 
 def test_skip_phases_ignored_in_unit_test_mode(monkeypatch):
@@ -452,3 +452,94 @@ if __name__ == "__main__":
     import sys
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ------------------------------------------------------------------ review phase name
+# Unit-test mode's review was code_review; it is now unit_test_review (the
+# phase build mode runs after unit_testing), with this mode's own framing.
+def test_review_findings_feedback_is_unit_test_mode_framing(monkeypatch):
+    seen = []
+
+    class _Rec(_Exec):
+        def run_phase(self, phase, run):
+            if phase.id == "unit_testing":
+                seen.append(run.last_feedback or "")
+            return super().run_phase(phase, run)
+
+    monkeypatch.setenv("HARNESS_CONFIRM_NO_PHI", "true")
+    sm, ex, run = _ut_setup(monkeypatch, verdicts=["CHANGES", "PASS"])
+    rec = _Rec(ex.repo_root, ["CHANGES", "PASS"])
+    sm.executor = rec
+    run = _drive(sm, run)
+    assert run.status == "done"
+    assert seen[-1] == UT.review_feedback("- (ASSERTION) testFoo asserts nothing")
+    assert run.unit_test_review_attempts == 1 and run.review_attempts == 0
+
+
+def test_review_retries_exhausted_halts_on_unit_test_review_gate(monkeypatch):
+    sm, ex, run = _ut_setup(monkeypatch, verdicts=["CHANGES"] * 5,
+                            extra_cfg="max_unit_test_review_retries: 1\n")
+    run = _drive(sm, run)
+    assert run.status == "halted" and run.halt_gate == "unit_test_review"
+    assert ex.calls.count("unit_test_review") == 2
+    assert "has NOT advanced to raise_pr" in run.last_feedback
+
+
+def test_review_never_skipped_in_unit_test_mode(monkeypatch):
+    sm, ex, run = _ut_setup(monkeypatch, extra_cfg="skip_phases: [unit_test_review]\n")
+    run = _drive(sm, run)
+    assert run.status == "done" and "unit_test_review" in ex.calls
+
+
+def test_review_prompt_writes_unit_test_review_md_with_this_modes_framing():
+    import unit_test_review as UTR
+    r = _run(targets=["src/main/java/com/x/A.java"], min_coverage=90.0, metric="LINE")
+    t = UTR.task(r, "/r", "DOSSIER", "/r/src/main/", "/r/src/test/")
+    assert "/r/.harness/unit-test-review.md" in t and "/r/.harness/review.md" not in t
+    assert "Classes under test" in t and "existing production code" in t
+    assert "Coverage is measured by the harness" in t
+
+
+def _old_state(hd: Path, **over):
+    run = _run(targets=["src/main/java/com/x/claims/ClaimService.java"],
+               min_coverage=90.0, metric="LINE")
+    data = run.__dict__.copy()
+    data.pop("unit_test_review_attempts", None)
+    data.update(over)
+    (hd / "run-state.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_run_state_saved_before_the_rename_loads_on_the_new_phase(tmp_path):
+    hd = tmp_path / ".harness"
+    hd.mkdir()
+    _old_state(hd, current_phase="code_review", status="halted", halt_gate="code_review",
+               completed_phases=["unit_testing", "code_review"], review_attempts=2,
+               iterations={"code_review": 3}, approvals={"code_review": "rejected"})
+    run = RunState.load(hd)
+    assert run.current_phase == "unit_test_review" and run.halt_gate == "unit_test_review"
+    assert run.completed_phases == ["unit_testing", "unit_test_review"]
+    assert run.iterations == {"unit_test_review": 3}
+    assert run.approvals == {"unit_test_review": "rejected"}
+    assert run.unit_test_review_attempts == 2 and run.review_attempts == 0
+
+
+def test_build_mode_run_state_keeps_code_review(tmp_path):
+    hd = tmp_path / ".harness"
+    hd.mkdir()
+    _old_state(hd, mode="build", current_phase="code_review", review_attempts=1)
+    run = RunState.load(hd)
+    assert run.current_phase == "code_review" and run.review_attempts == 1
+
+
+def test_in_flight_run_from_the_old_engine_resumes_and_finishes(monkeypatch):
+    import resume as RS
+    sm, ex, run = _ut_setup(monkeypatch, extra_cfg="discard_code_on_resume: false\n")
+    hd = ex.repo_root / ".harness"
+    _old_state(hd, current_phase="code_review", status="halted", halt_gate="code_review",
+               completed_phases=["unit_testing"], review_attempts=2)
+    assert RS.main(["--repo", str(ex.repo_root)]) == 0
+    run = RunState.load(hd)
+    assert run.current_phase == "unit_test_review" and run.unit_test_review_attempts == 0
+    run = _drive(sm, run)
+    assert run.status == "done", (run.status, run.last_feedback)
+    assert ex.calls == ["unit_test_review", "raise_pr"]

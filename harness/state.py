@@ -210,7 +210,33 @@ class RunState:
         if not p.exists():
             return None
         data = json.loads(p.read_text(encoding="utf-8"))
-        return cls(**data)
+        return cls(**_migrate_unit_test_review(data))
+
+
+def _migrate_unit_test_review(data: dict) -> dict:
+    """Unit-test mode's review phase was called code_review before it became
+    unit_test_review. A run-state file saved by the older engine names the old
+    phase; rename it everywhere a phase id is a value or key, and carry the
+    review loop count over, so an in-flight run resumes on the renamed phase.
+    Build and analysis runs are untouched (their code_review is a real phase)."""
+    mode = str(data.get("mode") or "").strip().lower().replace("_", "-")
+    if mode not in ("unit-test", "unittest"):
+        return data
+    old, new = "code_review", "unit_test_review"
+    if data.get("current_phase") == old:
+        data["current_phase"] = new
+    if isinstance(data.get("completed_phases"), list):
+        data["completed_phases"] = [new if p == old else p for p in data["completed_phases"]]
+    for key in ("approvals", "iterations", "phase_durations"):
+        d = data.get(key)
+        if isinstance(d, dict) and old in d and new not in d:
+            d[new] = d.pop(old)
+    if data.get("halt_gate") == old:
+        data["halt_gate"] = new
+    if data.get("review_attempts") and not data.get("unit_test_review_attempts"):
+        data["unit_test_review_attempts"] = data.get("review_attempts")
+        data["review_attempts"] = 0
+    return data
 
 
 # ---- per-run accounting ----

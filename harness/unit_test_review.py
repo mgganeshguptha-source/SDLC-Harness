@@ -38,7 +38,9 @@ GATE (state_machine.py, test_review_gate)
 SKIPPED (by exception, never a model call) when unit_testing is skipped
 (skip_phases, or unit_tests: none), when unit_test_review is in skip_phases, or
 when this run wrote no test file (e.g. a no-tests reason was accepted).
-Not part of unit-test mode: there code_review already reviews the tests.
+Unit-test mode runs the same phase as its second step (unit_testing ->
+unit_test_review -> raise_pr) with its own framing (unit_test_mode.review_task,
+review_dossier and review_feedback). There it is never skipped.
 """
 from __future__ import annotations
 
@@ -105,7 +107,9 @@ def skip_reason(run, repo_root, cfg) -> str:
     """Why the phase does not run for this run, or '' when it runs."""
     from unit_test_mode import is_unit_test
     if is_unit_test(run):
-        return "unit-test mode: code_review already reviews the tests"
+        # The review is the point of the mode's second phase: never skipped
+        # (fail closed — with no test file the gate fails, it does not pass).
+        return ""
     skip = list(getattr(cfg, "skip_phases", None) or [])
     if "unit_testing" in skip:
         return ("unit_testing is skipped for this repo (skip_phases or unit_tests: none) "
@@ -179,7 +183,12 @@ def dossier(repo_root, run, cfg, log=print) -> str | None:
 
 
 def task(run, rr: str, dossier_text: str | None, src_main: str, src_test: str) -> str:
-    """The phase prompt."""
+    """The phase prompt. Unit-test mode keeps its own framing (tests for
+    existing, unchanged code; classes under test from the batch)."""
+    import unit_test_mode as _UTm
+    if _UTm.is_unit_test(run):
+        return _UTm.review_task(run, rr, dossier_text, src_main, src_test,
+                                verdict_rel=VERDICT_FILE)
     from unit_test_mode import review_rules
     head = (f"Unit-test review for story {run.feature_id}.\n"
             f"  STORY: {run.story}\n")
@@ -196,8 +205,11 @@ def task(run, rr: str, dossier_text: str | None, src_main: str, src_test: str) -
             + rules)
 
 
-def feedback(issues_block: str) -> str:
+def feedback(issues_block: str, run=None) -> str:
     """What unit_testing is told when the review sends it back."""
+    import unit_test_mode as _UTm
+    if run is not None and _UTm.is_unit_test(run):
+        return _UTm.review_feedback(issues_block)
     return ("An INDEPENDENT reviewer requested changes to the UNIT TESTS you wrote. Fix "
             "the tests to address every issue below. Do NOT change production code; it "
             "was reviewed separately. Do not weaken or delete a test to make an issue go "

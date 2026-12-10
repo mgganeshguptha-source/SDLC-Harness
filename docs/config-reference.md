@@ -86,6 +86,8 @@ uses the engine default (`harness/config.py`).
 - **`max_unit_test_review_retries`** — (default 2) how many times the
   `unit_test_review` gate may send the tests back to `unit_testing` before the
   run halts (gate `unit_test_review`). Separate from `max_review_retries`.
+  Used by both build mode and unit-test mode (whose review step is the same
+  `unit_test_review` phase).
 - **`min_coverage`** — fraction on the changed classes (0.90 = 90%); 0 = gate off.
   Frontend: read from the Istanbul summary; only TypeScript counts, a
   templates/styles-only change counts as covered.

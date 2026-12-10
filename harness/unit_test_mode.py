@@ -12,8 +12,9 @@ this mode walks a short spine of its own (phases.UNIT_TEST_PHASES):
     unit_testing                          writes TEST files only
       -> build gate: tests + coverage     loops back to unit_testing on red
                                           tests or coverage below target
-    code_review                           judges the TESTS; loops back to
+    unit_test_review                      judges the TESTS; loops back to
                                           unit_testing on blocking findings
+                                          (named code_review before Dec 2026)
     raise_pr                              PR body + harness coverage table
 
 WHAT IT TESTS (config: `unit_test:` in .harness/config.yaml, or the workflow's
@@ -207,15 +208,17 @@ def apply_overrides(cfg, run):
 
     Production code is frozen, so every loopback goes to unit_testing; the
     coverage gate measures the batch ("changed" scope over the targets); a repo
-    that skips unit_testing in build mode does not skip it here (it is the
-    whole point of the run)."""
+    that skips unit_testing or unit_test_review in build mode does not skip
+    them here (they are the whole point of the run)."""
     if cfg is None or not is_unit_test(run):
         return cfg
     s = settings(cfg)
     cfg.min_coverage = s.min_coverage
     cfg.coverage_metric = s.coverage_metric
     cfg.coverage_scope = "changed"
-    cfg.skip_phases = [p for p in (cfg.skip_phases or []) if p != "unit_testing"]
+    # Neither of this mode's model phases may be skipped: they are the run.
+    cfg.skip_phases = [p for p in (cfg.skip_phases or [])
+                       if p not in ("unit_testing", "unit_test_review")]
     cfg.validation_loopback_phase = "unit_testing"
     cfg.test_failure_loopback_phase = "unit_testing"
     cfg.coverage_loopback_phase = "unit_testing"
@@ -748,17 +751,19 @@ def review_rules(rr: str, verdict_rel: str = ".harness/review.md",
     )
 
 
-def review_task(run, rr: str, dossier: str | None, src_main: str, src_test: str) -> str:
+def review_task(run, rr: str, dossier: str | None, src_main: str, src_test: str,
+                verdict_rel: str = ".harness/unit-test-review.md") -> str:
+    """The unit_test_review prompt in this mode."""
     head = f"Unit-test task {run.feature_id}. Classes under test:\n{target_lines(run)}\n"
     if dossier:
         return (head + "ALL review material is INLINE below — every test file this run "
                 "wrote or changed, the production classes under test and any suspected "
                 "defects the test author recorded. Do NOT read any other file; reads are "
-                "disabled for this phase.\n" + review_rules(rr) +
+                "disabled for this phase.\n" + review_rules(rr, verdict_rel) +
                 "\n\n================ REVIEW MATERIAL (inlined by harness) ================\n\n"
                 f"{dossier}\n\n================ END REVIEW MATERIAL ================\n")
     return (head + f"Read (read-only) the tests under {src_test} that test the classes "
-            f"above, and those classes under {src_main}.\n" + review_rules(rr))
+            f"above, and those classes under {src_main}.\n" + review_rules(rr, verdict_rel))
 
 
 def raise_pr_task(run, pr_body: str, build_status_pr: str) -> str:

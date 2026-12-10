@@ -340,8 +340,8 @@ class _EditingExec:
                 f.write_text(src.replace(old, ""))
             else:
                 f.write_text(src.replace(old, old.replace("assertEquals", "assertNotNull", 1)))
-        if phase.id == "code_review":
-            (self.repo_root / ".harness" / "review.md").write_text("VERDICT: PASS\n")
+        if phase.id == "unit_test_review":
+            (self.repo_root / ".harness" / "unit-test-review.md").write_text("VERDICT: PASS\n")
         return ExitCode.OK
 
 
@@ -377,7 +377,7 @@ def test_state_machine_puts_back_an_edit_and_carries_on(monkeypatch):
     run.save(root / ".harness")
     run = _drive(sm, run)
     assert run.status == "done", (run.status, run.last_feedback)
-    assert ex.calls == ["unit_testing", "code_review", "raise_pr"]
+    assert ex.calls == ["unit_testing", "unit_test_review", "raise_pr"]
     assert "assertNotNull" not in _test_file(root).read_text()
     assert run.unit_test["restored"] == [ID_MAP]
 

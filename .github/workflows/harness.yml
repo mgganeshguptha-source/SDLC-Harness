@@ -65,8 +65,8 @@ on:
           unit-test: unit tests for EXISTING code (no story needed). The harness
           picks the classes (test_targets, else the repo's unit_test config),
           measures their coverage, then unit_testing -> build + coverage gate
-          (loops back until the target is met, bounded) -> review of the tests
-          -> a PR with test files only. Production code is never changed.
+          (loops back until the target is met, bounded) -> unit_test_review
+          (review of the tests) -> a PR with test files only. Production code is never changed.
           Fixed when the run starts: a resume keeps the mode the run was
           started in.
         required: false
