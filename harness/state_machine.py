@@ -1375,6 +1375,51 @@ class StateMachine:
                         run.save(self.harness_dir)
                         return run
 
+                # --- acceptance criteria tagged for other repositories ---
+                # A multi-repo bug analysis tags each AC "[repo: <name>]"; the
+                # same document is the story for each repository's build run,
+                # and each run checks only its own criteria. When none is left
+                # for this repository, the story belongs elsewhere.
+                try:
+                    import ac_validation as _ACV
+                    _this = _ACV.current_repo_name(self.repo_root)
+                    _here, _else = _ACV.split_by_repo(
+                        _ACV._context_acs(self.repo_root, ".github/story-context-files"),
+                        _this)
+                except Exception:
+                    _here, _else = [], {}
+                if _else:
+                    _by = {}
+                    for _a, _r in _else.items():
+                        _by.setdefault(_r, []).append(_a)
+                    self.log("  [harness] acceptance criteria for other repositories "
+                             "(checked by their own build runs, not here): "
+                             + "; ".join(f"{', '.join(v)} -> {k}" for k, v in _by.items()))
+                if _else and not _here:
+                    import scope_gate as _SCG
+                    if _SCG.override(run, self.repo_root):
+                        self.log("  [harness] every acceptance criterion is tagged for "
+                                 "another repository, but the story confirms this "
+                                 "repository — the run continues")
+                    else:
+                        _m = ("\n========== EVERY ACCEPTANCE CRITERION IS FOR ANOTHER "
+                              "REPOSITORY ==========\n"
+                              f"This repository: {_this or '(unknown)'}\n"
+                              + "\n".join(f"  {', '.join(v)}  ->  {k}" for k, v in _by.items())
+                              + "\nNothing in this story is checked here. Run the story in "
+                              "the repository named above. If this repository does have "
+                              "work in it, tag those criteria [repo: <this repository>] in "
+                              "the story (or add '**Scope confirmed:** this repository') "
+                              "and start a fresh run.\n"
+                              "===================================================")
+                        self.log(_m)
+                        run.last_feedback = _m
+                        run.status = "needs_input"
+                        run.halt_gate = HG.FEASIBILITY
+                        run.halt_detail = "every acceptance criterion is for another repository"
+                        run.save(self.harness_dir)
+                        return run
+
                 # --- blockers: blocking unless the gate is advisory/off ---
                 if cr.blockers:
                     self.log(f"  ! NOT_FEASIBLE — {len(cr.blockers)} blocker(s) in "

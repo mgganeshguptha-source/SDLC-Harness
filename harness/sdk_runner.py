@@ -657,6 +657,29 @@ _SECRET_NAME = re.compile(
     r"credentials(\.\w+)?|secrets?(\.\w+)?)$", re.IGNORECASE)
 
 
+def _other_repo_acs_block(repo_root, ctx_dir) -> str:
+    """Validation prompt lines naming the criteria context.md tags for ANOTHER
+    repository. Those are checked by that repository's own build run; ruling on
+    them here can only give UNVERIFIABLE (or no verdict), which is noise in the
+    PR and, under a blocking AC gate, a pointless loop. '' when there are none."""
+    try:
+        import ac_validation as _ACV
+        rel = ".github/story-context-files"
+        try:
+            rel = Path(ctx_dir).resolve().relative_to(Path(repo_root).resolve()).as_posix()
+        except Exception:
+            pass
+        other = _ACV.other_repo_acs(Path(repo_root), rel)
+    except Exception:
+        return ""
+    if not other:
+        return ""
+    lines = ", ".join(f"{a} ({r})" for a, r in other.items())
+    return (f"CRITERIA FOR OTHER REPOSITORIES — do NOT rule on these and write no "
+            f"heading for them; their own build runs check them: {lines}. Rule on "
+            f"every other criterion.\n")
+
+
 def _source_readable_for_tests(target: str, repo_root) -> bool:
     """True when unit_testing may read `target`: a file inside the repository,
     not under .git or node_modules, and not a secrets/key file."""
@@ -1899,6 +1922,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"TEST adds a test, MANUAL goes to the reviewer checklist, and neither "
             f"changes production code — if you believe the code is wrong, the "
             f"verdict is NOT_MET.\n"
+            f"{_other_repo_acs_block(repo_root, ctx_dir)}"
             f"{build_status_validation}"
             f"{_run_changes_block(repo_root, run)}"
             f"Write the result to this EXACT file (its parent .harness ALREADY "
