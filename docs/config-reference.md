@@ -260,6 +260,18 @@ resume) are reused: each service rule is recorded in
 `.github/copilot-instructions.md`, both shipped in the harness PR. One-off,
 story-only answers are not recorded. `decisions_dir` must stay under `docs/`.
 
+**Lessons (`lessons_capture`, default true).** Every gate failure (compile,
+scope, code review, unit-test review, build/tests, coverage, AC, and any halt)
+is recorded with a normalised error signature, a redacted excerpt and an input
+fingerprint, in `metrics/lessons/<feature>/<run label>.jsonl` on
+`harness-metrics`. When a later attempt in the SAME run clears the gate with
+inputs unchanged and only the agent's edits in between, the lesson is
+`validated` and gets a fix summary (files and line counts, no code). Otherwise
+it is `inconclusive` with the reason (later run, input changed, no code change,
+tests removed or weakened). Nothing is read back into a prompt and no gate
+changes. `lessons_capture_skip` leaves gates out (`environment` = config and
+SDK errors). `python harness_report.py metrics/` summarises them.
+
 ## 13. Cost metrics
 
 `sdk` reads each phase session's own usage (premium-request cost, nano-AI

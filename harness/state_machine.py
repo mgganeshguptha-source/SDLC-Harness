@@ -2886,6 +2886,16 @@ class StateMachine:
         """Drive steps until the machine needs a human or finishes (or safety cap)."""
         steps = 0
         while run.status == "running" and steps < max_steps:
+            # Lessons (lessons.py): a write-only observer of each step. It reads
+            # the retry counters and the halt before and after, records gate
+            # failures and what cleared them, and never changes the run's path.
+            try:
+                import lessons as _lessons
+                _snap = _lessons.before(run)
+            except Exception:
+                _lessons, _snap = None, None
             run = self.step(run)
+            if _lessons is not None and _snap is not None:
+                _lessons.observe(_snap, run, self.repo_root, self.harness_dir, log=self.log)
             steps += 1
         return run

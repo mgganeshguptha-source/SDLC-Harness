@@ -198,6 +198,13 @@ class RunState:
     #   {"run_id", "base_commit", "restored": n, "deleted": n}
     code_discards: list = field(default_factory=list)
 
+    # --- lessons (lessons.py, memory step 1) ---
+    # Gate failures this feature's runs captured and how each was resolved
+    # (validated / inconclusive / superseded). Keys: seq, open (unresolved ids),
+    # records {id: record}, touched ("<run id>|<lesson id>"), files {run id:
+    # file name}. Kept here so a resume can resolve a lesson its halt left open.
+    lessons: dict = field(default_factory=dict)
+
     # ---- persistence ----
     def save(self, harness_dir: Path) -> None:
         p = harness_dir / "run-state.json"

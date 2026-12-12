@@ -132,3 +132,7 @@ knowledge_paths: ["docs/decisions/*.md"]
 knowledge_phases: ["context", "design", "prompt_steps", "validation"]
 knowledge_max_chars: 40000              # newest decision files win when over
 decisions_dir: "docs/decisions"         # must stay under docs/ (the phase's write boundary)
+# Lessons (lessons.py): every gate failure and how it was cleared, written to
+# metrics/lessons/ on harness-metrics. Write-only - nothing is fed back into prompts.
+lessons_capture: true
+lessons_capture_skip: []                # gate names, or "environment" (config_error + sdk_error)
