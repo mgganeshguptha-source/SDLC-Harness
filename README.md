@@ -348,7 +348,15 @@ On `resume=true` the workflow:
   `manage_copilot_instructions: false` to turn this off.
 - `python harness_report.py metrics/` reports clarification rounds per feature,
   re-runs on an unchanged story, and questions asked again in the same story or in
-  another story of the same repo.
+  another story of the same repo. It also reports per-STORY figures (runs, nano-AIU,
+  tokens, context-phase nano-AIU, phase reruns and loopbacks per completed story,
+  halted runs included) and the lessons summary (see below).
+  `--summary-json` prints the same as one JSON object: keep it as a baseline.
+- **Lessons (memory step 1, write-only).** Each gate failure is recorded in
+  `metrics/lessons/` with how it was cleared: `validated` when the agent's own
+  edits in the same run cleared it with inputs unchanged, otherwise `inconclusive`
+  with the reason. No code is stored and nothing is fed back into prompts yet;
+  lead approval and retrieval of approved lessons are later steps.
 
 ---
 
@@ -555,7 +563,8 @@ Flat package under `harness/`.
 | `story_source.py` | Where the story comes from: `stories/<feature_id>-story.md` (or `<feature_id>.md`), else `story_file` |
 | `metrics.py` | Writes one metrics record per run (one file per run, not a shared append log) |
 | `ai_credits.py` | Reads actual AI-credit consumption from GitHub's billing API |
-| `harness_report.py` | Aggregates the per-run metrics records |
+| `harness_report.py` | Aggregates the per-run metrics records, per run and per story, and the lessons |
+| `lessons.py` | Records each gate failure and how it was cleared (`metrics/lessons/`); write-only |
 | `audit_summary.py` | Prints a human-readable audit summary for the most recent run |
 | `list_models.py` | Lists the models available to the Copilot login, with image (vision) support and limits; with `--repo`, checks each model `.harness/config.yaml` pins against that list. Runs automatically in every run ("List available models" step). Spends no credits |
 | `test_boundaries.py` | Proves the write-boundary interlock before any SDK or credit spend (14 tests) |

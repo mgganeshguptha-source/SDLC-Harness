@@ -680,6 +680,15 @@ class HarnessConfig:
     # the harness PR. false => leave .gitignore alone.
     manage_gitignore: bool = True
 
+    # ---- lessons (lessons.py, memory step 1) ----
+    # Record every gate failure and how it was resolved (validated /
+    # inconclusive) to metrics/lessons/ on harness-metrics. Write-only: nothing
+    # is read back into a prompt and no gate changes. false => record nothing.
+    lessons_capture: bool = True
+    # Gate names to leave out (e.g. code_review, coverage), or "environment"
+    # for config_error + sdk_error.
+    lessons_capture_skip: list = field(default_factory=list)
+
     # ---- contract hand-off between stories in different repos (handoff.py) ----
     # Require the story line "**Requires a new or changed contract from:** None |
     # <upstream repo>" and, when a repo is named, its attached contract file.
@@ -845,6 +854,8 @@ class HarnessConfig:
             manage_copilot_instructions=bool(data.get("manage_copilot_instructions",
                                                       cls.manage_copilot_instructions)),
             manage_gitignore=bool(data.get("manage_gitignore", cls.manage_gitignore)),
+            lessons_capture=bool(data.get("lessons_capture", cls.lessons_capture)),
+            lessons_capture_skip=[str(x) for x in (data.get("lessons_capture_skip") or [])],
             dependency_gate=bool(data.get("dependency_gate", cls.dependency_gate)),
             contract_handoff=bool(data.get("contract_handoff", cls.contract_handoff)),
             contract_files=[str(x) for x in (data.get("contract_files") or [])],
