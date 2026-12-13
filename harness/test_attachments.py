@@ -186,6 +186,58 @@ def test_scan_off_allows_mocked_data(tmp_path, monkeypatch):
     assert any("NOT scanned" in n for n in res.notes)
 
 
+# ---------------------------------------------------------------------- HTML
+def test_html_staged_as_text_with_data_uris_stripped(tmp_path, monkeypatch):
+    _no_ocr(monkeypatch)
+    repo = _repo(tmp_path)
+    d = _att(repo)
+    payload = "A" * 4096
+    src = ('<div class="pa-banner"><img src="data:image/png;base64,' + payload + '">'
+           '<p>Certain retail pharmacy prescriptions also need prior authorization.</p>'
+           "<style>.x{background:url(data:font/woff2;base64," + payload + ")}</style></div>")
+    (d / "WithRXCoverage.html").write_text(src, encoding="utf-8")
+    (d / "old-proto.htm").write_text("<p>Get started</p>", encoding="utf-8")
+    res = AT.prepare(repo, HarnessConfig.load(repo / ".harness"), "F-1", "story")
+    assert res.ok, res.problems
+    items = {i["name"]: i for i in res.items}
+    assert items["WithRXCoverage.html"]["kind"] == "text"
+    assert items["WithRXCoverage.html"]["mime"] == "text/html"
+    assert items["old-proto.htm"]["kind"] == "text"
+    staged = Path(items["WithRXCoverage.html"]["path"]).read_text(encoding="utf-8")
+    assert payload not in staged
+    assert 'class="pa-banner"' in staged and "prior authorization" in staged
+    assert "data:image/png;base64,[inline data removed by harness" in staged
+    assert "data:font/woff2;base64,[inline data removed by harness" in staged
+    assert any("2 inline base64 payload(s)" in n for n in res.notes)
+    # The repo file is never changed.
+    assert (d / "WithRXCoverage.html").read_text(encoding="utf-8") == src
+    att = AT.sdk_attachments(AT.load_manifest(repo))
+    assert all(a["type"] == "file" for a in att)
+
+
+def test_html_entity_encoded_pii_is_found(tmp_path, monkeypatch):
+    _no_ocr(monkeypatch)
+    repo = _repo(tmp_path)
+    (_att(repo) / "proto.html").write_text(
+        "<p>ok</p>\n<p>Contact jane.doe&#64;bcbsm.com</p>\n", encoding="utf-8")
+    res = AT.prepare(repo, HarnessConfig.load(repo / ".harness"), "F-1", "story")
+    assert not res.ok
+    f = res.findings[0]
+    assert (f.source, f.line, f.kind) == ("stories/F-1/proto.html", 2, "email")
+
+
+def test_strip_data_uris_leaves_plain_html_alone():
+    text = '<a href="https://bcbsm.benefitrx.com/secure/prior-auth">Review my Rx coverage</a>'
+    assert AT.strip_data_uris(text) == (text, 0)
+
+
+def test_binary_html_refused(tmp_path):
+    repo = _repo(tmp_path)
+    (_att(repo) / "page.html").write_bytes(b"\x00\x01\x02binary")
+    res = AT.prepare(repo, HarnessConfig.load(repo / ".harness"), "F-1", "story")
+    assert not res.ok and "binary content" in res.problems[0]
+
+
 @pytest.mark.parametrize("name,expect", [
     ("old.doc", "save as .docx"),
     ("sheet.xlsx", ".csv"),

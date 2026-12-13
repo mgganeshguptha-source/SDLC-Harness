@@ -36,13 +36,25 @@ ACCEPTED TYPES
   Word     .docx            -> Markdown + embedded images
   PDF      .pdf             -> text (a scanned PDF with no text halts: export
                                its pages as PNG instead)
-  text     .md .txt .log .json .yaml .yml .csv .xml
+  text     .md .txt .log .json .yaml .yml .csv .xml .ts
+  HTML     .html .htm       -> sent as text (raw markup, NOT converted: class
+                               names, structure and shown/hidden states are what
+                               a UI story needs). Inline base64 data
+                               (data:...;base64,...) is replaced by a short
+                               placeholder before staging — it is images/fonts
+                               the model cannot read as text, and it can multiply
+                               the size of a prototype exported from a design
+                               tool. The PII scan reads the staged text with
+                               HTML entities decoded (&#64; -> @), so an encoded
+                               value is not missed. The file in the repo is never
+                               changed.
   refused  .doc (save as .docx), anything else — the run halts and says why.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
+import html as _html
 import json
 import os
 import re
@@ -56,6 +68,7 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".gif": "image/gif"}
 # .ts: an upstream Angular story's NgRx store files attached as its contract.
 TEXT_TYPES = {".md", ".txt", ".log", ".json", ".yaml", ".yml", ".csv", ".xml", ".ts"}
+HTML_TYPES = {".html", ".htm"}
 DOCX = ".docx"
 PDF = ".pdf"
 REFUSED_HINTS = {
@@ -69,6 +82,26 @@ REFUSED_HINTS = {
 IGNORED_NAMES = {".ds_store", "thumbs.db", "desktop.ini", ".gitkeep"}
 
 MANIFEST = "manifest.json"
+
+# Inline base64 payloads in HTML (src="data:image/png;base64,...", url(data:...)).
+# Matches the base64 alphabet only, so it stops at the closing quote/paren.
+_DATA_URI = re.compile(r"data:([\w.+-]+/[\w.+-]+)((?:;[\w.+-]+=[\w.+-]+)*);base64,"
+                       r"[A-Za-z0-9+/=_-]+")
+
+
+def strip_data_uris(text: str) -> tuple[str, int]:
+    """Replace inline base64 data in HTML with a placeholder.
+    Returns (text, number of payloads replaced). Keeps the mime type so the
+    model still knows an image/font was there."""
+    count = 0
+
+    def _sub(m):
+        nonlocal count
+        count += 1
+        kb = max(1, round(len(m.group(0)) / 1024))
+        return f"data:{m.group(1)};base64,[inline data removed by harness: ~{kb} KB]"
+
+    return _DATA_URI.sub(_sub, text), count
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
@@ -512,6 +545,18 @@ def _prepare(repo_root, cfg, feature_id, story, res, out_dir, log) -> GuardResul
         if ext in IMAGE_TYPES:
             scan_image(name, data)
             stage(att_name(p), data, "image", IMAGE_TYPES[ext], name)
+        elif ext in HTML_TYPES:
+            if _is_binary(data):
+                res.problems.append(f"{name}: has an HTML extension but binary content")
+                continue
+            text = data.decode("utf-8", errors="replace")
+            text, n_uris = strip_data_uris(text)
+            if n_uris:
+                res.notes.append(f"{name}: {n_uris} inline base64 payload(s) replaced "
+                                 f"by a placeholder before sending (repo file unchanged)")
+            # Scan what is sent, with entities decoded so &#64; reads as @.
+            scan(_html.unescape(text), name)
+            stage(att_name(p), text.encode("utf-8"), "text", "text/html", name)
         elif ext in TEXT_TYPES:
             if _is_binary(data):
                 res.problems.append(f"{name}: has a text extension but binary content")
@@ -569,7 +614,7 @@ def _prepare(repo_root, cfg, feature_id, story, res, out_dir, log) -> GuardResul
         else:
             hint = REFUSED_HINTS.get(ext, "this file type is not supported (accepted: "
                                           "png, jpg, jpeg, docx, pdf, md, txt, log, json, "
-                                          "yaml, yml, csv, xml)")
+                                          "yaml, yml, csv, xml, ts, html, htm)")
             res.problems.append(f"{name}: {hint}")
 
     if total > max_total:
