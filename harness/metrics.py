@@ -83,7 +83,10 @@ from pathlib import Path
 # v15: per-model cache tokens — usage_<model>_cache_read / usage_<model>_cache_write
 # — and the run-level tokens_cache_write. Lets a run's nano-AIU be checked per
 # model against GitHub's per-token prices. cache_read is part of input, not extra.
-SCHEMA_VERSION = 15
+# v16: estimated cost — est_ai_credits_total / est_usd_total, plus the rates
+# used (est_nano_aiu_per_credit / est_usd_per_ai_credit), so a reader never has
+# to guess which repo config produced the figure. ESTIMATES (see _cost_estimate).
+SCHEMA_VERSION = 16
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -129,6 +132,41 @@ def _phase_sequence(run) -> str:
     if cur and (not seq or seq[-1] != cur):
         seq.append(cur)
     return ",".join(seq)
+
+
+def _cost_estimate(nano_aiu, cfg) -> dict:
+    """ESTIMATED AI credits and USD for this run, with the rates that produced them.
+
+    Same arithmetic and rates as the run log's "ESTIMATED AI CREDITS" banner
+    (run._credit_estimate_lines): nano-AIU / nano_aiu_per_credit = credits, and
+    credits x usd_per_ai_credit = USD. The nano-AIU-to-credit rate is inferred
+    from sample runs, not documented by GitHub, so these are estimates to be
+    reconciled against the organization's billing report before quoting.
+
+    Every value is null rather than 0 when it cannot be computed (no nano-AIU
+    reported, or a rate of 0 / unusable), so a missing figure never reads as free.
+    """
+    npc = getattr(cfg, "nano_aiu_per_credit", 1e9) if cfg is not None else 1e9
+    upc = getattr(cfg, "usd_per_ai_credit", 0.01) if cfg is not None else 0.01
+    try:
+        npc = float(npc)
+    except (TypeError, ValueError):
+        npc = 0.0
+    try:
+        upc = float(upc)
+    except (TypeError, ValueError):
+        upc = 0.0
+    credits = usd = None
+    if npc > 0 and isinstance(nano_aiu, (int, float)) and not isinstance(nano_aiu, bool):
+        credits = round(float(nano_aiu) / npc, 4)
+        if upc > 0:
+            usd = round(credits * upc, 4)
+    return {
+        "est_ai_credits_total": credits,
+        "est_usd_total": usd,
+        "est_nano_aiu_per_credit": npc if npc > 0 else None,
+        "est_usd_per_ai_credit": upc if upc > 0 else None,
+    }
 
 
 def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
@@ -234,6 +272,11 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         "tokens_total_all_runs": (cumulative.get("input", 0) or 0)
                                  + (cumulative.get("output", 0) or 0),
     }
+
+    # --- estimated cost (schema 16) ---
+    # This run's nano-AIU converted with the repo's configured rates. Estimates,
+    # labelled as such; the rates travel with the figure.
+    rec.update(_cost_estimate(rec.get("nano_aiu_total"), cfg))
 
     # Per-phase tokens and durations, flattened.
     for entry in this_run:

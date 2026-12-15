@@ -9,6 +9,7 @@ any browser and circulated.
 
 USAGE
     python tools/metrics_dashboard.py <input_dir> [-o dashboard.html] [--csv runs.csv]
+        [--nano-per-credit 1e9] [--usd-per-credit 0.01]
 
     <input_dir>  a folder holding metrics JSON files copied from one or more
                  service repos. It is searched recursively, so any layout works
@@ -28,7 +29,12 @@ RULES APPLIED (stated on the page as well)
       is shown beside it and is not used to decide completion.
     - Halt gate / reason are read only from runs whose status is not "done"
       (a resumed run can carry a stale halt_gate from the earlier attempt).
-    - Usage is shown in SDK units (nano-AIU / 1e9). No money conversion is made.
+    - COST is an ESTIMATE. Schema 16+ records carry est_ai_credits_total /
+      est_usd_total and the rates the run used (the repo's .harness/config.yaml),
+      and those stored figures are used as they are. Older records are converted
+      here from nano_aiu_total with --nano-per-credit / --usd-per-credit (defaults
+      match the engine: 1e9 nano-AIU = 1 AI credit, 1 AI credit = $0.01). The page
+      says how many runs used each source. Story cost = sum of its runs' cost.
 
 Python 3.8+, standard library only.
 """
@@ -47,6 +53,9 @@ CANONICAL_PHASES = [
 ]
 SKIP_FILENAMES = {"run-state.json", "run-summary.json"}
 TOLERANCE = 0.01
+# Defaults match the engine (config.py nano_aiu_per_credit / usd_per_ai_credit).
+DEFAULT_NANO_PER_CREDIT = 1e9
+DEFAULT_USD_PER_CREDIT = 0.01
 
 
 def num(value):
@@ -87,7 +96,26 @@ def close(part, total):
     return total > 0 and abs(part - total) <= TOLERANCE * total
 
 
-def normalise(doc, source):
+def cost_of(doc, total_nano, nano_per_credit, usd_per_credit):
+    """Estimated (credits, usd, npc, upc, source) for one run.
+
+    source "stored"  : the record's own est_* fields (schema 16+, repo's rates).
+           "default" : converted here from nano-AIU with the command-line rates.
+           ""        : no figure (no usage reported, or a rate switched off).
+    """
+    if "est_ai_credits_total" in doc or "est_usd_total" in doc:
+        return (num(doc.get("est_ai_credits_total")), num(doc.get("est_usd_total")),
+                num(doc.get("est_nano_aiu_per_credit")), num(doc.get("est_usd_per_ai_credit")),
+                "stored")
+    if not total_nano or nano_per_credit <= 0:
+        return None, None, None, None, ""
+    credits = total_nano / nano_per_credit
+    usd = credits * usd_per_credit if usd_per_credit > 0 else None
+    return credits, usd, nano_per_credit, (usd_per_credit if usd_per_credit > 0 else None), "default"
+
+
+def normalise(doc, source, nano_per_credit=DEFAULT_NANO_PER_CREDIT,
+              usd_per_credit=DEFAULT_USD_PER_CREDIT):
     """Turn one metrics JSON into the compact record the page uses."""
     names = phase_names(doc)
     nano = {}
@@ -125,6 +153,12 @@ def normalise(doc, source):
         if key.startswith("loopback_") and num(value):
             loopbacks[key[len("loopback_"):]] = int(value)
 
+    credits, usd, npc, upc, cost_src = cost_of(doc, total, nano_per_credit, usd_per_credit)
+    # Per-phase USD at the run's own rates (for the phase panel).
+    phase_usd = {}
+    if npc and upc:
+        phase_usd = {n: nano[n] / npc * upc for n in executed if n in nano}
+
     started = doc.get("started_at") if isinstance(doc.get("started_at"), str) else ""
     return {
         "repo": str(doc.get("repo") or "unknown repo"),
@@ -144,6 +178,12 @@ def normalise(doc, source):
         "lb": loopbacks,
         "dur": num(doc.get("duration_sec")) or 0.0,
         "aiu": (total or 0.0) / 1e9,
+        "cr": credits,
+        "usd": usd,
+        "npc": npc,
+        "upc": upc,
+        "cs": cost_src,
+        "pu": phase_usd,
         "premium": num(doc.get("premium_cost_total")),
         "tokens": num(doc.get("tokens_total")),
         "ph": executed,
@@ -157,7 +197,8 @@ def normalise(doc, source):
     }
 
 
-def load_runs(input_dir):
+def load_runs(input_dir, nano_per_credit=DEFAULT_NANO_PER_CREDIT,
+              usd_per_credit=DEFAULT_USD_PER_CREDIT):
     runs, skipped, unreadable = {}, 0, []
     for root, _dirs, files in os.walk(input_dir):
         for filename in sorted(files):
@@ -176,7 +217,8 @@ def load_runs(input_dir):
             if not is_metrics_file(doc):
                 skipped += 1
                 continue
-            run = normalise(doc, os.path.relpath(path, input_dir))
+            run = normalise(doc, os.path.relpath(path, input_dir),
+                            nano_per_credit, usd_per_credit)
             key = (run["repo"], run["f"], run["id"], run["t"])
             runs[key] = run  # the same file copied twice is counted once
     ordered = sorted(runs.values(), key=lambda r: (r["t"], r["repo"], r["f"], r["id"]))
@@ -187,7 +229,8 @@ def write_csv(runs, path):
     columns = ["repo", "feature_id", "run_id", "actor", "started_at", "status", "resumed",
                "halt_gate", "halt_phase", "halt_detail", "clarifications", "ac_met",
                "ac_not_met", "ac_unverifiable", "ac_verdict", "loopbacks_total",
-               "duration_sec", "usage_aiu", "phases_executed", "usage_reconciled",
+               "duration_sec", "usage_aiu", "est_ai_credits", "est_usd", "cost_source",
+               "nano_aiu_per_credit", "usd_per_ai_credit", "phases_executed", "usage_reconciled",
                "schema_version", "engine_ref", "source_file"]
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
@@ -198,6 +241,9 @@ def write_csv(runs, path):
                 r["repo"], r["f"], r["id"], r["actor"], r["t"], r["st"], r["resumed"],
                 r["gate"], r["phase"], r["detail"], r["cl"], ac[0], ac[1], ac[2],
                 r["verdict"], sum(r["lb"].values()), r["dur"], round(r["aiu"], 3),
+                "" if r["cr"] is None else round(r["cr"], 4),
+                "" if r["usd"] is None else round(r["usd"], 4), r["cs"],
+                "" if r["npc"] is None else r["npc"], "" if r["upc"] is None else r["upc"],
                 " ".join(r["ph"]), "" if r["ok"] is None else r["ok"],
                 r["schema"], r["engine"], r["src"],
             ])
@@ -259,6 +305,8 @@ select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outlin
 .tile:hover{filter:brightness(.97)} .tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tile.sel{outline:2px solid var(--navy);outline-offset:1px;background:#fff}
 .tile.wait{border-left-color:var(--wait)}
+.tile.cost{border-left-color:var(--navy);cursor:default}
+.tile.cost:hover{filter:none}
 section.full{margin-bottom:16px}
 td.reason{overflow-wrap:anywhere;min-width:32ch}
 .showing{font-size:13px;color:var(--ink-2);margin:0 0 12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
@@ -273,7 +321,7 @@ h2{font-size:16px;margin:0 0 2px;color:var(--navy)}
 .sub{font-size:12.5px;color:var(--muted);margin:0 0 14px}
 h3{font-size:13px;margin:16px 0 8px;color:var(--ink-2)}
 .bars{display:grid;gap:8px}
-.bar{display:grid;grid-template-columns:128px 1fr 150px;gap:10px;align-items:center;font-size:13px}
+.bar{display:grid;grid-template-columns:128px 1fr 190px;gap:10px;align-items:center;font-size:13px}
 .bar .lab{color:var(--ink-2);overflow-wrap:anywhere}
 .bar .track{height:16px;border-left:1px solid var(--axis);display:flex;gap:2px}
 .bar .fill{height:100%;background:var(--accent);border-radius:0 4px 4px 0;min-width:2px}
@@ -359,8 +407,22 @@ button.tog span{display:inline-block;width:14px}
 
 <div class="grid">
   <section>
-    <h2>Usage by phase</h2>
-    <p class="sub">SDK-reported AI units (nano-AIU &divide; 10&#8313;), summed over the runs shown. Most-used model in grey.</p>
+    <h2>Estimated cost by story</h2>
+    <p class="sub">Every run of the story added up: halted, resumed and the run that finished. Highest first.</p>
+    <div class="bars" id="costStory"></div>
+  </section>
+  <section>
+    <h2>Spend on runs that did not finish</h2>
+    <p class="sub">Estimated cost of runs that halted or stopped for clarification, by the gate that stopped them.</p>
+    <p class="sub" id="wasteLine"></p>
+    <div class="bars" id="waste"></div>
+  </section>
+</div>
+
+<div class="grid">
+  <section>
+    <h2>Cost by phase</h2>
+    <p class="sub">Estimated USD, with AI credits in brackets, summed over the runs shown. Most-used model in grey.</p>
     <div class="bars" id="usage"></div>
   </section>
   <section>
@@ -396,6 +458,12 @@ const gateOf=r=>r.gate||(r.st==='needs_input'?'clarification':'not recorded');
 const gateName=g=>GATE[g]||g;
 const pill=r=>`<span class="pill ${kind(r.st)}" title="status: ${esc(r.st)}">${ICON[kind(r.st)]} ${LABEL[kind(r.st)]}</span>`;
 const plural=(v,w)=>v+' '+w+(v===1?'':'s');
+// Money: an estimate is never shown as a bare 0 when it was not reported.
+const usd=v=>v==null?'—':'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const crd=v=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});
+// Sum that stays null when nothing in the list carried a figure.
+const sumN=(xs,f)=>{let t=null;xs.forEach(x=>{const v=f(x);if(v!=null){t=(t||0)+v}});return t};
+const median=xs=>{if(!xs.length)return null;const a=xs.slice().sort((x,y)=>x-y),m=Math.floor(a.length/2);return a.length%2?a[m]:(a[m-1]+a[m])/2};
 // Durations in words: 42 sec, 1 min 30 sec, 1 h 5 min.
 const dur=s=>{s=Math.round(Number(s)||0);if(s<60)return s+' sec';const m=Math.floor(s/60),x=s%60;
   if(m<60)return m+' min'+(x?' '+x+' sec':'');return Math.floor(m/60)+' h'+(m%60?' '+(m%60)+' min':'')};
@@ -424,6 +492,8 @@ function bars(el,rows,fmt){
   const max=Math.max.apply(null,rows.map(r=>r.v))||1;
   el.innerHTML=rows.map(r=>`<div class="bar"><div class="lab">${esc(r.k)}</div><div class="track"><div class="fill" style="width:${r.v/max*100}%" data-tip="${esc(r.k)}: ${esc(fmt(r.v))}"></div></div><div class="val">${esc(fmt(r.v))}${r.note?` <em>${esc(r.note)}</em>`:''}</div></div>`).join('');
 }
+function rateText(runs){const seen={};runs.forEach(r=>{if(r.npc){const k=Number(r.npc).toLocaleString('en-US')+' nano-AIU per credit, '+(r.upc?'$'+r.upc+' per credit':'no USD rate');seen[k]=(seen[k]||0)+1}});
+  const ks=Object.keys(seen);return ks.length?ks.map(k=>k+(ks.length>1?' ('+plural(seen[k],'run')+')':'')).join('; '):'none'}
 function topKey(counts){let best='',n=0;for(const k in counts){if(counts[k]>n){n=counts[k];best=k}}return best}
 
 function render(){
@@ -436,6 +506,7 @@ function render(){
     let acRun=null; for(let i=rs.length-1;i>=0;i--){if(rs[i].ac){acRun=rs[i];break}}
     return {k,f:last.f,repo:last.repo,rs,last,
       cl:rs.reduce((a,r)=>a+r.cl,0),aiu:rs.reduce((a,r)=>a+r.aiu,0),
+      cr:sumN(rs,r=>r.cr),usd:sumN(rs,r=>r.usd),
       lb:rs.reduce((a,r)=>a+Object.keys(r.lb).reduce((x,y)=>x+r.lb[y],0),0),
       ac:acRun?acRun.ac:null,verdict:acRun?acRun.verdict:''};
   });
@@ -459,6 +530,14 @@ function render(){
     ['halted','bad',nHalt,'Runs halted by a gate','all attempts, including stories completed later'],
     ['clar','',nClar,'Runs that stopped for clarification','all attempts, including stories completed later']
   ].map(t=>`<button type="button" class="tile ${t[1]}${sel===t[0]?' sel':''}" data-tile="${t[0]}" aria-pressed="${sel===t[0]}" title="List these in the Stories table"><b>${t[2]}</b><span>${t[3]}</span><small>${t[4]}</small></button>`).join('');
+  // Cost tiles: estimates, not filters.
+  const totalUsd=sumN(runs,r=>r.usd);
+  const doneCost=stories.filter(s=>s.last.st==='done'&&s.usd!=null).map(s=>s.usd);
+  const stoppedUsd=sumN(stopped,r=>r.usd);
+  $('tiles').innerHTML+=[
+    [usd(totalUsd),'Est. total cost',crd(sumN(runs,r=>r.cr))+' AI credits, all runs shown'],
+    [usd(median(doneCost)),'Est. cost per completed story',doneCost.length?'median of '+plural(doneCost.length,'story').replace('storys','stories')+', all their runs':'no completed story with a cost']
+  ].map(t=>`<div class="tile cost" title="Estimate. See the notes at the foot of the page."><b>${t[0]}</b><span>${t[1]}</span><small>${esc(t[2])}</small></div>`).join('');
 
   const g={}; stopped.forEach(r=>{const k=gateOf(r);g[k]=(g[k]||0)+1});
   bars($('halts'),Object.keys(g).map(k=>({k:gateName(k),v:g[k]})).sort((a,b)=>b.v-a.v),v=>plural(v,'run'));
@@ -475,36 +554,47 @@ function render(){
   const l={}; runs.forEach(r=>{for(const k in r.lb){l[k]=(l[k]||0)+r.lb[k]}});
   bars($('loops'),Object.keys(l).map(k=>({k:gateName(k),v:l[k]})).sort((a,b)=>b.v-a.v),v=>plural(v,'loopback'));
 
-  const u={},tm={},tc={},mc={};
+  bars($('costStory'),stories.filter(s=>s.usd!=null).map(s=>({k:name(s),v:s.usd,note:plural(s.rs.length,'run')})).sort((a,b)=>b.v-a.v),v=>usd(v));
+  const wg={}; stopped.forEach(r=>{if(r.usd!=null){const k=gateOf(r);wg[k]=(wg[k]||0)+r.usd}});
+  bars($('waste'),Object.keys(wg).map(k=>({k:gateName(k),v:wg[k]})).sort((a,b)=>b.v-a.v),v=>usd(v));
+  $('wasteLine').textContent=stoppedUsd!=null&&totalUsd?usd(stoppedUsd)+' of '+usd(totalUsd)+' ('+Math.round(stoppedUsd/totalUsd*100)+'% of estimated spend) went on runs that did not finish. Some of it was needed: a clarification stop is the gate working.':'';
+
+  const u={},uc={},tm={},tc={},mc={};
   runs.forEach(r=>r.ph.forEach(p=>{
-    if(r.pn[p]){u[p]=(u[p]||0)+r.pn[p]}
+    if(r.pu[p]!=null){u[p]=(u[p]||0)+r.pu[p];uc[p]=(uc[p]||0)+(r.pn[p]||0)*1e9/(r.npc||1e9)}
     if(r.pd[p]){tm[p]=(tm[p]||0)+r.pd[p];tc[p]=(tc[p]||0)+1}
     if(r.pm[p]){mc[p]=mc[p]||{};mc[p][r.pm[p]]=(mc[p][r.pm[p]]||0)+1}
   }));
-  bars($('usage'),PH.filter(p=>u[p]).map(p=>({k:p,v:u[p],note:topKey(mc[p]||{})})),v=>f1(v));
+  bars($('usage'),PH.filter(p=>u[p]).map(p=>({k:p,v:u[p],note:topKey(mc[p]||{})})),v=>usd(v));
+  // Credits beside each phase's USD.
+  [...$('usage').querySelectorAll('.bar')].forEach((el,i)=>{const p=PH.filter(p=>u[p])[i];const val=el.querySelector('.val');
+    val.innerHTML=esc(usd(u[p]))+' <em>('+esc(crd(uc[p]))+' cr) '+esc(topKey(mc[p]||{}))+'</em>'});
   bars($('time'),PH.filter(p=>tc[p]).map(p=>({k:p,v:tm[p]/tc[p]})),v=>dur(v));
 
   const T=TILES[sel]||null, runF=T&&T.run||null;
   const shown=!T?stories:(T.story?stories.filter(T.story):stories.filter(s=>s.rs.some(runF)));
   const shownRuns=runF?shown.reduce((a,s)=>a+s.rs.filter(runF).length,0):0;
   $('showing').innerHTML=T?`<span>Showing: <b>${esc(T.label)}</b> — ${runF?plural(shownRuns,'run')+' in '+plural(shown.length,'story').replace('storys','stories'):plural(shown.length,'story').replace('storys','stories')}${runF?' (only the matching runs are listed under each story)':''}</span><button type="button" id="clearSel">Show all stories</button>`:'';
-  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Usage</th><th>Last run</th></tr>'+shown.map(s=>{
+  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th>Last run</th></tr>'+shown.map(s=>{
     const o=openRows.has(s.k)||!!runF, rows=runF?s.rs.filter(runF):s.rs;
-    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n">${f1(s.aiu)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
-    (o?`<tr class="runs"><td colspan="10"><table><tr><th>Started (UTC)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Usage</th><th class="n">Wall clock</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.t.replace('T',' ').replace('Z','').slice(0,16))}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${f1(r.aiu)}${r.ok===false?' *':''}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
+    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n">${crd(s.cr)}</td><td class="n">${usd(s.usd)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
+    (o?`<tr class="runs"><td colspan="11"><table><tr><th>Started (UTC)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th class="n">Wall clock</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.t.replace('T',' ').replace('Z','').slice(0,16))}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${crd(r.cr)}${r.ok===false?' *':''}</td><td class="n">${usd(r.usd)}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
   }).join(''):'<tr><td class="empty">No stories in this selection.</td></tr>';
 
   const bad=runs.filter(r=>r.ok===false).length, nototal=runs.filter(r=>r.ok===null).length;
   const notes=[
-    'Usage is in units reported by the Copilot SDK. It is comparable between runs but is not a dollar or AI-credit figure until reconciled with the organisation billing report.',
+    'Cost is an ESTIMATE: the nano-AIU the Copilot SDK reported, converted to AI credits and USD. The nano-AIU-to-credit rate is inferred from sample runs and is not documented by GitHub. Reconcile with the organisation\'s Copilot billing report before quoting it as spend. Rates used: '+rateText(runs)+'.',
     'Story tiles count stories by their latest run. Run tiles count every run, so a run that halted or stopped for clarification stays counted after a later run completed the story.',
-    'Story usage is the sum of its runs. A story is completed when its latest run finished with status done; the AC verdict is shown separately. ↻ marks a resumed run.',
+    'Story cost is the sum of its runs. A story is completed when its latest run finished with status done; the AC verdict is shown separately. ↻ marks a resumed run.',
     'Wall clock is the whole workflow run and is longer than the sum of phase times.',
     'Figures describe pilot runs and are observations, not benchmarks.',
     'Data: '+META.files+' run files read (schema version '+META.schemas.join(', ')+'), '+META.skipped+' other JSON files skipped'+(META.unreadable.length?', '+META.unreadable.length+' unreadable: '+META.unreadable.join('; '):'')+'.'
   ];
   if(bad){notes.push('* '+plural(bad,'run')+' in this selection: per-phase usage did not add up to the run total, so the phase split for those runs is approximate.')}
   if(nototal){notes.push(plural(nototal,'run')+' in this selection had no run total; usage was summed from the phases.')}
+  const nDef=runs.filter(r=>r.cs==='default').length, nNone=runs.filter(r=>r.cs==='').length;
+  if(nDef){notes.push(plural(nDef,'run')+' came from metrics files older than schema 16, which store no cost; their cost was converted here at the default rates above, not at the repo\'s own configured rates.')}
+  if(nNone){notes.push(plural(nNone,'run')+' had no cost figure (no usage reported, or the estimate is switched off in the repo config) and show —.')}
   $('notes').innerHTML=notes.map(n=>'<li>'+esc(n)+'</li>').join('');
 }
 
@@ -535,13 +625,20 @@ def main(argv=None):
                         help="HTML file to write (default: harness-dashboard.html)")
     parser.add_argument("--csv", default=None, help="also write one row per run to this CSV file")
     parser.add_argument("--title", default="SDLC-Harness Run Insights", help="page title")
+    parser.add_argument("--nano-per-credit", type=float, default=DEFAULT_NANO_PER_CREDIT,
+                        help="nano-AIU per AI credit, used only for records without stored "
+                             "cost (schema < 16). Default 1e9, as the engine.")
+    parser.add_argument("--usd-per-credit", type=float, default=DEFAULT_USD_PER_CREDIT,
+                        help="USD per AI credit, used only for records without stored cost. "
+                             "Default 0.01, as the engine.")
     args = parser.parse_args(argv)
 
     if not os.path.isdir(args.input_dir):
         print("ERROR: not a folder: %s" % args.input_dir, file=sys.stderr)
         return 2
 
-    runs, skipped, unreadable = load_runs(args.input_dir)
+    runs, skipped, unreadable = load_runs(args.input_dir, args.nano_per_credit,
+                                          args.usd_per_credit)
     if not runs:
         print("ERROR: no run-metrics JSON files found under %s" % args.input_dir, file=sys.stderr)
         return 1
@@ -556,6 +653,10 @@ def main(argv=None):
     print("[dashboard] %d runs, %d stories, %d repos -> %s"
           % (len(runs), len(stories), len({r["repo"] for r in runs}), args.output))
     print("[dashboard] skipped %d non-metrics JSON, %d unreadable" % (skipped, len(unreadable)))
+    est = [r["usd"] for r in runs if r["usd"] is not None]
+    print("[dashboard] estimated cost: $%.2f over %d runs (%d stored, %d converted at default rates)"
+          % (sum(est), len(est), sum(1 for r in runs if r["cs"] == "stored"),
+             sum(1 for r in runs if r["cs"] == "default")))
     for item in unreadable:
         print("[dashboard]   unreadable: %s" % item)
     for r in not_reconciled:
