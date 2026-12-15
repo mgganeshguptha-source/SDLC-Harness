@@ -802,8 +802,13 @@ def _report(run: RunState):
     elif run.status == "halted":
         print("\n>>> HALTED by an interlock. Inspect the log above for the reason.")
     elif run.status == "needs_input" and getattr(run, "mode", "build") == "analysis":
-        print("\n>>> NEEDS INPUT: the bug analysis has open [NEEDS CLARIFICATION] items.")
-        print(">>> Add the missing evidence to the bug report, then re-run with resume=true.")
+        import analysis as _ANr
+        _k = _ANr.analysis_kind(getattr(run, "story", "") or "")
+        print(f"\n>>> NEEDS INPUT: the {_k} analysis has open [NEEDS CLARIFICATION] items.")
+        if _k == _ANr.KIND_STORY:
+            print(">>> Answer them in the story, then re-run with resume=true.")
+        else:
+            print(">>> Add the missing evidence to the bug report, then re-run with resume=true.")
     elif run.status == "needs_input":
         print("\n>>> NEEDS INPUT: the context has unresolved [NEEDS CLARIFICATION] items.")
         print(">>> Resolve them in the story, then re-run from the context phase.")

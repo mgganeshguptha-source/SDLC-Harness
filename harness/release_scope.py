@@ -485,8 +485,8 @@ def block(scope: dict | None, res: dict | None) -> str:
                    + (". Each repo is built by its own build run, in the order the "
                       "document gives.\n\n" if len(repos) > 1 else ".\n\n"))
     if st != RESOLVED:
-        why = ("The bug report has no **Release PRs:** line"
-               if st != NONE else "The bug report says **Release PRs:** None")
+        why = ("The bug report or story has no **Release PRs:** line"
+               if st != NONE else "The bug report or story says **Release PRs:** None")
         out.append(f"{why}, so the fix was not checked against a release. Every file "
                    "the fix changes is treated as new scope.\n")
         out.append(f"{BLOCK_END}\n\n")

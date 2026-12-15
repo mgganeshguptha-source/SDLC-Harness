@@ -270,9 +270,10 @@ def add_to_pr_body(repo_root, records: List[dict]) -> bool:
 
 
 def prompt_block(repo_root, records: List[dict], limit: int = MAX_PER_RUN,
-                 analysis: bool = False) -> str:
+                 analysis: bool = False, kind: str = "bug") -> str:
     """What the context (or bug_analysis) phase is told. Empty when there is
-    nothing to say."""
+    nothing to say. kind: 'bug' or 'story' (analysis.KIND_*), for bug_analysis."""
+    story = analysis and kind == "story"
     where = "the analysis document" if analysis else "the context file"
     if records:
         out = ["", "REFERENCE REPOS (read-only copies of other repos, checked out for "
@@ -281,7 +282,15 @@ def prompt_block(repo_root, records: List[dict], limit: int = MAX_PER_RUN,
             out.append(f"  - {r['repo']}, branch {r['branch']}, at "
                        f"{clone_path(repo_root, r['repo'])}"
                        + (f" (needed because: {r['reason']})" if r.get("reason") else ""))
-        if analysis:
+        if story:
+            out += ["Search these folders by their full path: a repo-wide search skips "
+                    "them, because git ignores them. They are read-only. Find where the "
+                    "story's screens, endpoints and data live in them, cite code in them "
+                    "as <repo>:<path>:<line>, and decide which repo each change belongs "
+                    "in. They are gone after this phase. Do not copy secrets, "
+                    "credentials or member data. Do not write a REFERENCE REPO NEEDED "
+                    "line for a repo listed here.", ""]
+        elif analysis:
             out += ["Search these folders by their full path: a repo-wide search skips "
                     "them, because git ignores them. They are read-only. Follow the bug "
                     "into them only as far as the evidence leads. Cite code in them as "
@@ -309,7 +318,16 @@ def prompt_block(repo_root, records: List[dict], limit: int = MAX_PER_RUN,
         return ""
     out = ["", "OTHER REPOS YOU CAN ASK FOR:"]
     out += [f"  - {e.name}" + (f": {e.purpose}" if e.purpose else "") for e in entries]
-    if analysis:
+    if story:
+        out += [f"If the story needs a change in, or information from, one of these "
+                f"(a provider API or its data, a shared library, a contract, another "
+                f"frontend), add one line per repo to the analysis document, at most "
+                f"{limit}:",
+                "  REFERENCE REPO NEEDED: <repo> — <what you need to check there>",
+                "Still write the whole document with what this repo shows. The harness "
+                "will check the repos out and run this phase once more, once only, so "
+                "ask for every repo the story may touch in this pass.", ""]
+    elif analysis:
         out += [f"If the bug's path leaves this repo (a call to another service, a shared "
                 f"library, a contract) and the cause may lie in one of these, add one "
                 f"line per repo to the analysis document, at most {limit}:",

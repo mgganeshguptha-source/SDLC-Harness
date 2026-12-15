@@ -497,7 +497,7 @@ def _load_knowledge(repo_root: Path, cfg, manifest: dict) -> list:
 
 
 def _load_capability_layer(repo_root: Path, phase: Phase,
-                           skip_skills: tuple = ()) -> tuple:
+                           skip_skills: tuple = (), add_skills: tuple = ()) -> tuple:
     """Load the capability layer for THIS phase.
 
     Config-driven (HarnessConfig):
@@ -513,6 +513,8 @@ def _load_capability_layer(repo_root: Path, phase: Phase,
     skip_skills: skill names NOT to load for this call even when configured —
     e.g. pr-description in unit-test mode, whose raise_pr prompt sets its own
     PR body format.
+    add_skills: skill names to load for this call even when not configured —
+    e.g. analyze-story in place of analyze-bug for a story analysis.
     """
     from config import HarnessConfig
     cfg = HarnessConfig.load(repo_root / ".harness")
@@ -598,7 +600,7 @@ def _load_capability_layer(repo_root: Path, phase: Phase,
         if cfg.selective_capability:
             # Stack-filtered: an Angular review skill must not load on a
             # backend repo (see config.skill_stacks).
-            wanted = set(cfg.skills_for_phase(phase.id))
+            wanted = set(cfg.skills_for_phase(phase.id)) | set(add_skills)
         else:
             wanted = None  # all
         for skill_md in sorted(skills_dir.rglob("SKILL.md")):
@@ -1158,6 +1160,84 @@ def _run_changes_block(repo_root: Path, run) -> str:
         return ""
 
 
+def _story_analysis_prompt(story, analysis_file, src_main, src_test, followup,
+                           release_scope_block, reference_block) -> str:
+    """bug_analysis task prompt for a STORY analysis (analysis.KIND_STORY): one
+    feature story -> which repos it changes, in what order, and each repo's
+    share — the build story of every repo it touches."""
+    return (
+        f"You are running in NON-INTERACTIVE / CI mode. Do NOT ask any questions "
+        f"and do NOT wait for input. Use the analyze-story skill in CI mode.\n"
+        f"THIS IS AN ANALYSIS-ONLY RUN FOR A FEATURE STORY. Work out which "
+        f"repositories the story must change, what each one changes, in what order "
+        f"they must be built, and the acceptance criteria of each. You MUST NOT "
+        f"create or edit any source, test, build or configuration file: each "
+        f"repository is changed by its own build run, after a person has reviewed "
+        f"this analysis. Any write other than the one file named below is denied "
+        f"by the harness.\n"
+        f"  STORY: {story}\n"
+        f"Designs, prototypes and contract files are in the attached files, when "
+        f"there are any. Read the code (read-only): find where the story's "
+        f"screens, endpoints and data live today, follow each one to the "
+        f"repository that owns it, and find what else uses the code the change "
+        f"would touch. Application code is under {src_main}; tests are under "
+        f"{src_test}.\n"
+        f"EVIDENCE RULES:\n"
+        f"  - Every statement about the code cites a file and line you actually "
+        f"read, as `repo/relative/path.ext:LINE` (another repo: "
+        f"`<owner/name>:path:LINE`). Never cite from memory.\n"
+        f"  - For every class, method, field, endpoint, DTO, store or configuration "
+        f"key the change would touch, SEARCH for its uses and list each one found. "
+        f"Write 'none found' only after searching, and say what you searched for.\n"
+        f"  - Say plainly what you could not establish (repositories not read, "
+        f"data, environment).\n"
+        f"WHEN THE STORY LEAVES A DECISION OPEN, DO NOT GUESS. If the story does "
+        f"not say where data comes from (which API, which field), what a rule is, "
+        f"or which of two designs applies, and the code does not settle it, write "
+        f"one line per missing item in the template's open questions section, in "
+        f"this exact form:\n"
+        f"  [NEEDS CLARIFICATION]: <the specific answer needed, and what it decides>\n"
+        f"The harness halts on those lines and asks the story's owner. When nothing "
+        f"blocks, write 'None.' there and do not use the marker anywhere.\n"
+        f"{followup}"
+        f"THIS DOCUMENT BECOMES THE STORY of every repository's build run, after a "
+        f"person reviews it. Fill the template's 'Suggested implementation' "
+        f"section: the APPROACH for the recommended option, in words, per "
+        f"repository, then per file — what changes, where and why. Add code only "
+        f"for a small piece whose exact logic matters (at most about 15 lines per "
+        f"snippet). Then fill its 'Acceptance criteria' section: one '- AC-n "
+        f"[repo: <repository>]:' line per observable, testable result, every "
+        f"criterion tagged with the ONE repository that delivers it (split a "
+        f"criterion that needs two repositories into one per repository); every "
+        f"repository gets at least one. Cover every acceptance criterion of the "
+        f"story. Do not leave template text in either section; the harness does "
+        f"not publish a document without them.\n"
+        f"{release_scope_block}"
+        f"{reference_block}"
+        f"CONTRACT DEPENDENCIES. After the files table, write the subsection "
+        f"'### Contract dependencies' as a table | Repository | Requires a new or "
+        f"changed contract from |, one row per repository in the files table — "
+        f"REQUIRED even when only one repository changes: None, or the owner/name "
+        f"of the repository whose new or changed contract (API, DTO, OpenAPI file, "
+        f"NgRx store) that repository's change needs. A consumer names its "
+        f"provider. The harness derives the build order from these rows.\n"
+        f"WHERE EACH CHANGE BELONGS. Give every row of the files table its "
+        f"Repository. Order the rows by repository, provider before consumer, and "
+        f"say why in the recommendation. Do not put a change in this repository "
+        f"to stand in for one that belongs in another.\n"
+        f"Leave the template's lead approval section unfilled; the reviewer "
+        f"fills it. Do not write a commit id, branch name or build order: the "
+        f"harness records the analysed source and writes the build order itself.\n"
+        f"BUDGET YOUR TURNS. The run FAILS if the file does not exist when your "
+        f"turns run out. Read what the story needs, not the whole repository, then "
+        f"write the document in ONE pass, complete.\n"
+        f"Write the analysis, following the skill's template exactly, to this "
+        f"EXACT file (its parent .harness ALREADY EXISTS, do not mkdir, shell is "
+        f"disallowed): {analysis_file}\n"
+        f"Write ONLY {analysis_file}."
+    )
+
+
 def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
                        review_dossier: str | None = None,
                        unittest_dossier: str | None = None) -> str:
@@ -1528,9 +1608,11 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
                 getattr(run, "mode", None))
         except Exception:
             _ref_limit = 3
+        import analysis as _ANkind
         _reference_block = _reference_prompt(
             repo_root, getattr(run, "reference_repos", None) or [], limit=_ref_limit,
-            analysis=(phase.id == "bug_analysis"))
+            analysis=(phase.id == "bug_analysis"),
+            kind=_ANkind.analysis_kind(run.story or ""))
     _story_ref = (f"{run.story_path or 'story'} @ {(run.story_sha256 or '')[:12]}"
                   .strip(" @"))
     _proposal_dir = f"{rr}/.harness/toolkit-proposal"
@@ -1632,12 +1714,13 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         except Exception:
             _this_repo_name = "this repository"
         _approved_analysis_block = (
-            f"THIS STORY IS AN APPROVED BUG ANALYSIS ({run.story_path}), reviewed "
-            f"and merged by a lead. Build the fix it describes: its 'Suggested "
-            f"code fix' section (or, where that section is empty, the recommended "
-            f"option in its 'Fix options' section — build only that option; any "
-            f"other option there is background) is the reviewed APPROACH to "
-            f"follow — keep to it, but "
+            f"THIS STORY IS AN APPROVED ANALYSIS ({run.story_path}) — of a bug or of "
+            f"a feature story — reviewed and merged by a lead. Build the change it "
+            f"describes: its 'Suggested code fix' / 'Suggested implementation' "
+            f"section (or, where that section is empty, the recommended option in "
+            f"its 'Fix options' / 'Implementation options' section — build only "
+            f"that option; any other option there is background) is the reviewed "
+            f"APPROACH to follow — keep to it, but "
             f"design the exact edits against the code as it is now, and do not copy "
             f"code from the document as is (it was written during analysis and may "
             f"be out of date); its 'Acceptance "
@@ -1655,7 +1738,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"are made by their own build runs: do not plan them, do not read them "
             f"as blockers, and do not change this repo to stand in for them. If "
             f"this repo's part cannot work until another repo's part is merged, "
-            f"say so in the plan.\n"
+            f"say so in the plan. Its 'Build order' block is for the developer; "
+            f"ignore it when planning.\n"
         )
 
     _repo_instr = f"{rr}/.github/copilot-instructions.md"
@@ -1982,6 +2066,14 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"phases.py needs an entry in _phase_instruction. Defined: "
             f"{sorted(base)}"
         )
+    if phase.id == "bug_analysis":
+        import analysis as _ANsp
+        if _ANsp.analysis_kind(story or "") == _ANsp.KIND_STORY:
+            base["bug_analysis"] = _story_analysis_prompt(
+                story=story, analysis_file=analysis_file, src_main=src_main,
+                src_test=src_test, followup=_analysis_followup,
+                release_scope_block=_release_scope_block,
+                reference_block=_reference_block)
     base = base[phase.id]
 
     # unit_tests: none (unit_tests_none.py): the repo has no unit-test set-up;
@@ -2245,8 +2337,30 @@ class SdkAgentRunner:
         # Unit-test mode's raise_pr prompt sets its own PR body format; the
         # build-mode pr-description template would contradict it.
         _skip = ("pr-description",) if (_ut_mode and phase.id == "raise_pr") else ()
+        _add = ()
+        if phase.id == "bug_analysis":
+            # Bug report -> analyze-bug; story marked '**Analysis type:** story'
+            # -> analyze-story. Never both: they use different templates.
+            import analysis as _ANsk
+            _k = _ANsk.analysis_kind(run.story or "")
+            _skip = _skip + tuple(n for k, n in _ANsk.SKILL_FOR_KIND.items() if k != _k)
+            _add = (_ANsk.SKILL_FOR_KIND[_k],)
+            self.log(f"  [analysis] kind: {_k} (skill {_ANsk.SKILL_FOR_KIND[_k]})")
         capability, cap_manifest = _load_capability_layer(repo_root, phase,
-                                                          skip_skills=_skip)
+                                                          skip_skills=_skip,
+                                                          add_skills=_add)
+        # A story analysis needs the toolkit's analyze-story skill and template;
+        # a toolkit copy that predates it would leave the model without either.
+        if _add and _add[0] == "analyze-story" and not any(
+                (e or {}).get("skill") == "analyze-story"
+                for e in (cap_manifest or {}).get("skills", [])):
+            msg = ("ANALYSIS: this is a story analysis ('**Analysis type:** story') but "
+                   "the toolkit has no analyze-story skill. Update the toolkit the run "
+                   "loads (toolkit_ref) to a version with skills/analyze-story, or "
+                   "remove the line to run a bug analysis.")
+            self.log("  ! " + msg)
+            run.halt_detail = msg[:300]
+            return AgentResult(errored=True, error_msg=msg)
         task = _phase_instruction(phase, run, repo_root,
                                   review_dossier=review_dossier,
                                   unittest_dossier=unittest_dossier)

@@ -301,12 +301,12 @@ def test_build_run_is_bound_by_the_approved_analysis():
         repo, hd = _setup(d)
         run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context",
                        story_path="stories/PC-9.md")
-        assert "APPROVED BUG ANALYSIS" not in build_task_prompt(phase_by_id("context"), run, repo)
+        assert "APPROVED ANALYSIS" not in build_task_prompt(phase_by_id("context"), run, repo)
         run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="context",
                        story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         for pid in ("context", "prompt_steps", "coding"):
             p = build_task_prompt(phase_by_id(pid), run, repo)
-            assert "APPROVED BUG ANALYSIS" in p and "Reject" in p, pid
+            assert "APPROVED ANALYSIS" in p and "Reject" in p, pid
 
 
 # ------------------------------------------------- the build run afterwards
@@ -837,7 +837,7 @@ def test_build_prompt_falls_back_to_the_recommended_option():
         run = RunState(feature_id="PC-9", story=_trim(_doc(FILES_TABLE)), current_phase="context",
                        story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         p = build_task_prompt(phase_by_id("context"), run, repo)
-        assert "the recommended option in its 'Fix options' section" in p
+        assert "the recommended option in its 'Fix options' / 'Implementation options' section" in p
         assert "build only that option" in p
 
 

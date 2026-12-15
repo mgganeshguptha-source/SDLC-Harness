@@ -180,6 +180,9 @@ check does not apply to such a run.
     path-scoped instruction (naming, error handling, reactive, OWASP).
   - Angular instructions use `applyTo src/app/**`, so Java `src/main/**` scopes
     would load none of them.
+- **`bug_analysis`** loads `analyze-bug` for a bug report and `analyze-story`
+  for a story marked `**Analysis type:** story`, whatever `phase_skills`
+  lists for it — never both. Both skills must exist in the toolkit.
 - **`manage_copilot_instructions`** — additions only; an edit removing more than
   10% of the file is reverted.
 - **`manage_gitignore`** — adds `.harness/*`, `!.harness/config.yaml`, `audit/`,
