@@ -1371,10 +1371,10 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     if _ut_mode:
         unit_testing_task = _UTp.unit_testing_task(run, rr, src_main, src_test,
                                                    unittest_dossier)
-        code_review_task = _UTp.review_task(run, rr, review_dossier, src_main, src_test)
 
-    # Build mode: the review of the unit TESTS this run wrote (unit_test_review.py).
-    # review_dossier carries that phase's own material when it runs.
+    # The review of the unit TESTS this run wrote (unit_test_review.py): build
+    # mode after unit_testing, and unit-test mode's second phase (task() picks
+    # that mode's framing). review_dossier carries the phase's own material.
     import unit_test_review as _UTRp
     unit_test_review_task = _UTRp.task(run, rr, review_dossier, src_main, src_test)
 
@@ -2122,12 +2122,12 @@ class SdkAgentRunner:
         # call (zero LLM tokens). If it builds, the reviewer gets everything
         # inline and read access is disabled below; if not, legacy pull mode.
         review_dossier: str | None = None
-        if phase.id == "code_review" and _ut_mode and _cfg_ut is not None:
-            # Unit-test mode reviews the TESTS this run wrote.
+        if phase.id == "unit_test_review" and _ut_mode and _cfg_ut is not None:
+            # Unit-test mode: the TESTS this run wrote and the batch's classes.
             review_dossier = _UT.review_dossier(repo_root, run, _cfg_ut, log=self.log)
             if review_dossier is None:
-                self.log("  [review] no test files found for the unit-test review — "
-                         "falling back to pull-mode review (reads allowed)")
+                self.log("  [unit_test_review] no test files found for the unit-test "
+                         "review — falling back to pull-mode review (reads allowed)")
         elif phase.id == "code_review":
             review_dossier = _build_review_dossier(
                 repo_root, log=self.log,

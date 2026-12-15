@@ -99,8 +99,12 @@ def test_phase_sits_between_unit_testing_and_validation_in_build_mode():
     ids = [p.id for p in PHASES]
     assert ids[ids.index("unit_testing") + 1] == "unit_test_review"
     assert next_phase("unit_test_review").id == "validation"
-    assert "unit_test_review" not in [p.id for p in UNIT_TEST_PHASES]
     assert "unit_test_review" not in [p.id for p in ANALYSIS_PHASES]
+
+
+def test_unit_test_mode_uses_the_same_phase_not_code_review():
+    assert [p.id for p in UNIT_TEST_PHASES] == ["unit_testing", "unit_test_review", "raise_pr"]
+    assert next_phase("unit_test_review", "unit-test").id == "raise_pr"
 
 
 # ------------------------------------------------------------------ fresh run

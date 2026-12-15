@@ -1753,7 +1753,7 @@ class StateMachine:
                                or f"- (see {_UTRg.VERDICT_FILE})")
                         run.halt_detail = "unit_test_review: changes requested"
                         run.fix_loop = ""
-                        run.last_feedback = _UTRg.feedback(_ib)
+                        run.last_feedback = _UTRg.feedback(_ib, run)
                         run.iterations[_loop] = 0
                         run.approvals[_loop] = "rejected"
                         run.current_phase = _loop
@@ -1776,7 +1776,8 @@ class StateMachine:
                         f"  Reviewer file      : {rv.scanned_file}\n"
                         "  Recommendation     : a person should look at the tests and the "
                         "findings together — fix the tests by hand, or judge the review "
-                        "over-strict. The change has NOT advanced to validation.\n"
+                        f"over-strict. The run has NOT advanced to "
+                        f"{getattr(next_phase(phase.id, getattr(run, 'mode', None)), 'id', 'the next phase')}.\n"
                         "  ==========================================================\n"
                     )
                     self.log(halt_msg)
