@@ -32,7 +32,7 @@ pre_validation_command: ""               # fixed formatter before validation, e.
 unit_tests: required                     # required | none (no test set-up: skips unit_testing + coverage, no tests written)
 skip_phases: ["unit_testing"]            # Mode B: AI writes no tests (build gate still runs; unit_test_review skipped too) | Mode A/C: []
 min_coverage: 0                          # Mode B: 0 = gate off | Mode A: 0.90 | Mode C: 0.80 (changed files)
-coverage_scope: "changed"                # changed = files this run wrote | global = whole project
+coverage_scope: "changed"                # changed = files this run wrote | changed_lines = same as changed here (Istanbul has no per-line data) | global = whole project
 coverage_metric: "LINE"                  # LINE | BRANCH | INSTRUCTION | METHOD (Istanbul lines/branches/statements/functions)
 coverage_format: "istanbul"              # auto | istanbul | jacoco
 coverage_csv: "target/site/jacoco/jacoco.csv"   # JaCoCo only; not used here

@@ -21,7 +21,7 @@ pre_validation_command: ""              # sample pom has no spring-javaformat pl
 
 # ---------------------------------------------------------------- coverage gate
 min_coverage: 0.90                      # 90% line coverage on the CHANGED class
-coverage_scope: "changed"
+coverage_scope: "changed"   # changed = classes/files this run wrote | changed_lines = only lines this run changed (JaCoCo XML; Istanbul: per file) | global = whole module
 coverage_metric: "LINE"
 coverage_csv: "target/site/jacoco/jacoco.csv"   # resolved module-aware at run time
 coverage_command: "./mvnw jacoco:report"
