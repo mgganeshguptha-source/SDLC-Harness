@@ -1,6 +1,6 @@
 # Bug report template — analysis mode
 
-Use this for a run with `mode: analysis`. Commit the report to the story branch
+Use this for a run with `mode: bug-analysis` (`analysis` also works). Commit the report to the story branch
 as `stories/<feature_id>.md` (or `stories/<feature_id>/<feature_id>.md`). Put the
 evidence files in `stories/<feature_id>/` on the same branch: log extracts as
 `.log` or `.txt`, screenshots as images, request and response samples as `.json`.

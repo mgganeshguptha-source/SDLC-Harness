@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       mode:
-        description: "build = make the change and open a code PR. analysis = bug-fix analysis only: opens a PR with one root-cause and impact document for review, no code change. unit-test = add unit tests to existing code until the coverage target is met: opens a PR with test files only."
+        description: "build = make the change and open a code PR. bug-analysis = bug-fix analysis only: opens a PR with one root-cause and impact document for review, no code change. story-analysis = for a story that may span several repos: opens a PR with one document (repos, files per repo, build order, ACs per repo) that becomes each repo's build story, no code change. unit-test = add unit tests to existing code until the coverage target is met: opens a PR with test files only."
         # After the analysis PR is reviewed and merged into the story branch,
         # run again with mode: build and the same feature_id and base to make
         # the fix. A resume keeps the mode the run was started in.
@@ -24,7 +24,8 @@ on:
         type: choice
         options:
           - build
-          - analysis
+          - bug-analysis
+          - story-analysis
           - unit-test
         # unit-test mode: what to test (packages / classes / whole repo) comes
         # only from the unit_test: block in .harness/config.yaml — there is no

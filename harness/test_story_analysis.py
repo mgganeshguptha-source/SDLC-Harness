@@ -3,7 +3,8 @@ test_story_analysis.py — STORY ANALYSIS (analysis mode for a feature story tha
 spans several repos), with NO SDK.
 
 Proves, with a scripted executor and temp folders:
-  - '**Analysis type:** story' picks the story kind; anything else stays a bug;
+  - mode story-analysis picks the story kind; bug-analysis and the original
+    'analysis' stay a bug analysis; init records the kind;
   - a story analysis needs no contract line in the story, but needs a Contract
     dependencies row for every repo, even one;
   - the published document carries the kind, the per-repo contract lines and a
@@ -31,7 +32,7 @@ THIS = "acme/dx_mpa_responsive"
 BACKEND = "acme/dx_mpa"
 
 STORY = ("# OP014-38525 Provide a link to Optum to obtain PA on retail prescriptions\n"
-         "**Analysis type:** story\n\n"
+         "\n"
          "As a member, I want to be told that most prescription prior authorizations "
          "are not on the portal.\n"
          "AC: members with Rx coverage see a secondary banner with an SSO link.\n")
@@ -89,7 +90,7 @@ def _env(monkeypatch):
     monkeypatch.delenv("HARNESS_CONFIRM_NO_PHI", raising=False)
 
 
-def _drive(doc, story=STORY):
+def _drive(doc, story=STORY, kind="story"):
     d = tempfile.mkdtemp()
     repo = Path(d)
     hd = repo / ".harness"
@@ -98,7 +99,8 @@ def _drive(doc, story=STORY):
     ex.repo_root = repo
     sm = StateMachine(ex, hd, repo_root=repo, log=lambda *a: None)
     run = RunState(feature_id="OP014-38525", story=story,
-                   current_phase=first_phase("analysis").id, mode="analysis")
+                   current_phase=first_phase("analysis").id, mode="analysis",
+                   analysis_kind=kind)
     for _ in range(10):
         run = sm.run_until_pause(run)
         if run.status in ("done", "halted", "needs_input"):
@@ -107,16 +109,43 @@ def _drive(doc, story=STORY):
 
 
 # ------------------------------------------------------------------ the kind
-@pytest.mark.parametrize("text,kind", [
-    ("**Analysis type:** story", "story"),
-    ("- **Analysis type**: Feature", "story"),
-    ("Analysis type: STORY", "story"),
-    ("**Analysis type:** bug", "bug"),
-    ("Title: something broken", "bug"),
-    ("", "bug"),
+@pytest.mark.parametrize("mode,kind,normal", [
+    ("story-analysis", "story", "analysis"),
+    ("story_analysis", "story", "analysis"),
+    ("bug-analysis", "bug", "analysis"),
+    ("analysis", "bug", "analysis"),
+    ("build", None, "build"),
+    ("unit-test", None, "unit-test"),
 ])
-def test_kind_from_the_input(text, kind):
-    assert AN.analysis_kind("x\n" + text + "\ny") == kind
+def test_kind_from_the_mode(mode, kind, normal):
+    from phases import analysis_kind_for_mode, normalize_mode
+    assert analysis_kind_for_mode(mode) == kind
+    assert normalize_mode(mode) == normal
+
+
+def test_run_kind_defaults_to_bug():
+    assert AN.run_kind(RunState(feature_id="X", story="s", current_phase="bug_analysis",
+                                mode="analysis")) == "bug"
+    assert AN.run_kind(RunState(feature_id="X", story="s", current_phase="bug_analysis",
+                                mode="analysis", analysis_kind="story")) == "story"
+
+
+@pytest.mark.parametrize("mode,kind", [("story-analysis", "story"),
+                                       ("bug-analysis", "bug"), ("analysis", "bug")])
+def test_init_records_the_kind(tmp_path, mode, kind):
+    import argparse
+    import run as cli
+    hd = tmp_path / ".harness"
+    hd.mkdir()
+    (hd / "repo_list.yaml").write_text("repos: []\n", encoding="utf-8")
+    (hd / "config.yaml").write_text("manage_gitignore: false\n", encoding="utf-8")
+    (tmp_path / "stories").mkdir()
+    (tmp_path / "stories" / "OP014-38525.md").write_text(STORY, encoding="utf-8")
+    cli.cmd_init(argparse.Namespace(repo=str(tmp_path), feature="OP014-38525",
+                                    story=None, mode=mode))
+    r = RunState.load(hd)
+    assert r.mode == "analysis" and r.current_phase == "bug_analysis"
+    assert r.analysis_kind == kind
 
 
 def test_doc_kind_from_stamp_then_title():
@@ -202,7 +231,7 @@ def test_bug_report_without_kind_line_is_unchanged():
     bug = "Title: x\n**Requires a new or changed contract from:** None\nGET /a fails\n"
     doc = SINGLE_NO_TABLE.replace("Story analysis", "Bug analysis").replace(
         "Suggested implementation", "Suggested code fix")
-    repo, hd, run, _ = _drive(doc, story=bug)
+    repo, hd, run, _ = _drive(doc, story=bug, kind="bug")
     assert run.status == "done", run.halt_detail
     published = (repo / run.analysis_doc).read_text(encoding="utf-8")
     assert "> - Analysis type: bug" in published and "> - Bug report: " in published
@@ -232,7 +261,7 @@ def test_build_run_finds_its_own_contract_row():
 def test_story_prompt_uses_the_story_skill():
     import sdk_runner
     run = RunState(feature_id="OP014-38525", story=STORY, mode="analysis",
-                   current_phase="bug_analysis")
+                   current_phase="bug_analysis", analysis_kind="story")
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / ".harness").mkdir()
         text = sdk_runner._phase_instruction(phase_by_id("bug_analysis"), run, Path(d))

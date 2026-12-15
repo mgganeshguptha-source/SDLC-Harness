@@ -4,9 +4,9 @@ analysis.py — the harness side of ANALYSIS MODE (bug analysis and story analys
 TWO KINDS OF ANALYSIS, ONE MACHINERY
   bug    (default) the input is a bug report; skill analyze-bug finds the root
          cause and the impact of a fix.
-  story  the input is a feature story, marked with the line
-             **Analysis type:** story
-         Skill analyze-story works out which repositories the story changes,
+  story  the input is a feature story; the workflow's mode is story-analysis
+         (bug-analysis, or the original "analysis", is a bug analysis). Kept on
+         RunState.analysis_kind. Skill analyze-story works out which repositories the story changes,
          in what order, what each one changes and the acceptance criteria of
          each — so ONE story becomes the build story of every repo it touches
          (frontend, backend, several backend layers).
@@ -81,22 +81,15 @@ from phases import ANALYSIS_DOC
 KIND_BUG = "bug"
 KIND_STORY = "story"
 SKILL_FOR_KIND = {KIND_BUG: "analyze-bug", KIND_STORY: "analyze-story"}
-# **Analysis type:** story   (bold optional, colon inside or outside the bold,
-# leading list marker allowed). "feature" is read as story.
-_KIND_RX = re.compile(
-    r"^[ \t>*-]*\**\s*analysis type\s*:?\s*\**\s*:?\s*\**\s*`?([A-Za-z-]+)",
-    re.IGNORECASE | re.MULTILINE)
 _DOC_KIND_RX = re.compile(r"^>\s*-\s*Analysis type:\s*`?(bug|story)`?", re.IGNORECASE | re.MULTILINE)
 
 
-def analysis_kind(story_text: str) -> str:
-    """The kind of analysis the INPUT asks for: 'story' when it carries the
-    line '**Analysis type:** story' (or feature), else 'bug' (the default, so
-    every bug report written before story analysis existed is unchanged)."""
-    m = _KIND_RX.search(story_text or "")
-    if m and m.group(1).strip().lower() in ("story", "feature", "user-story"):
-        return KIND_STORY
-    return KIND_BUG
+def run_kind(run) -> str:
+    """The kind of analysis a run does: 'story' when the workflow's mode was
+    story-analysis (RunState.analysis_kind), else 'bug' — so plain 'analysis'
+    and run-state files written before story analysis existed stay bug."""
+    k = str(getattr(run, "analysis_kind", "") or "").strip().lower()
+    return KIND_STORY if k == KIND_STORY else KIND_BUG
 
 
 def doc_kind(doc_text: str) -> str:
@@ -189,7 +182,7 @@ def analysed_source(repo_root: Path, run) -> dict:
         "story_path": getattr(run, "story_path", None) or "unknown",
         "story_sha256": (getattr(run, "story_sha256", None) or "")[:12] or "unknown",
         "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
-        "kind": analysis_kind(getattr(run, "story", "") or ""),
+        "kind": run_kind(run),
         "actor": os.environ.get("GITHUB_ACTOR") or getattr(run, "actor", None) or "local",
     }
 
@@ -564,7 +557,7 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
     """The document-only pull request's text. Written by the harness: the PR
     holds one file, so a model summary of it would add cost and nothing else."""
     fid = run.feature_id
-    if analysis_kind(getattr(run, "story", "") or "") == KIND_STORY:
+    if run_kind(run) == KIND_STORY:
         body = _story_pr_body(fid, rel, scope_lines)
         p = Path(repo_root) / ".harness" / "pr-body.md"
         p.parent.mkdir(parents=True, exist_ok=True)

@@ -2287,7 +2287,7 @@ class StateMachine:
         from config import HarnessConfig as _HCan
         doc = AN.workspace_doc(self.repo_root)
         questions = AN.scan(doc)
-        _kind = AN.analysis_kind(run.story or "")
+        _kind = AN.run_kind(run)
         if questions:
             # The phase did not complete: its document is not reviewable yet.
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
@@ -2465,7 +2465,7 @@ class StateMachine:
         # dependencies table): the story itself need not name them.
         if (getattr(run, "mode", None) or "") == "analysis":
             import analysis as _ANk
-            if _ANk.analysis_kind(run.story or "") == _ANk.KIND_STORY:
+            if _ANk.run_kind(run) == _ANk.KIND_STORY:
                 return False
         try:
             from config import HarnessConfig as _HCdg

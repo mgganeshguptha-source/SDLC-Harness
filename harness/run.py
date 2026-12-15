@@ -50,12 +50,15 @@ def cmd_init(args):
     # build (story -> code -> PR) or analysis (bug report -> root-cause and
     # impact document -> document-only PR). An unknown value stops the run here
     # rather than silently running the other mode.
-    from phases import normalize_mode
+    from phases import normalize_mode, analysis_kind_for_mode, MODE_INPUTS
     mode = str(getattr(args, "mode", None) or "build").strip().lower()
-    if mode.replace("_", "-") in ("unit-test", "unittest"):
+    # bug-analysis / story-analysis (and the original "analysis" = bug) all run
+    # analysis mode; the kind picks the skill, template and wording.
+    _akind = analysis_kind_for_mode(mode)
+    if mode.replace("_", "-") in ("unit-test", "unittest") or _akind:
         mode = normalize_mode(mode)
     if mode not in MODES:
-        print(f"::error title=Unknown mode::mode must be one of {', '.join(MODES)} "
+        print(f"::error title=Unknown mode::mode must be one of {', '.join(MODE_INPUTS)} "
               f"(got '{mode}').")
         sys.exit(1)
 
@@ -106,7 +109,8 @@ def cmd_init(args):
                   f"{args.feature} - using {rel}. Make sure it holds this story.")
 
     run = RunState(feature_id=args.feature, story=story,
-                   current_phase=first_phase(mode).id, mode=mode)
+                   current_phase=first_phase(mode).id, mode=mode,
+                   analysis_kind=_akind or "bug")
     from story_source import story_hash
     run.story_path = story_rel
     run.story_sha256 = story_hash(story)
@@ -133,7 +137,8 @@ def cmd_init(args):
     except Exception as _e:
         print(f"  [gitignore] skipped ({type(_e).__name__}: {_e})")
 
-    print(f"Initialized run for '{args.feature}' at {hd} (mode: {mode})")
+    print(f"Initialized run for '{args.feature}' at {hd} (mode: {mode}"
+          + (f", {run.analysis_kind} analysis" if mode == "analysis" else "") + ")")
     print(f"First phase: {run.current_phase}")
 
 
@@ -803,7 +808,7 @@ def _report(run: RunState):
         print("\n>>> HALTED by an interlock. Inspect the log above for the reason.")
     elif run.status == "needs_input" and getattr(run, "mode", "build") == "analysis":
         import analysis as _ANr
-        _k = _ANr.analysis_kind(getattr(run, "story", "") or "")
+        _k = _ANr.run_kind(run)
         print(f"\n>>> NEEDS INPUT: the {_k} analysis has open [NEEDS CLARIFICATION] items.")
         if _k == _ANr.KIND_STORY:
             print(">>> Answer them in the story, then re-run with resume=true.")

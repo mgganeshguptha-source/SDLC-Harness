@@ -78,7 +78,7 @@ pattern. This is the one branch point in the spine.
 ## Analysis mode (bug analysis and story analysis)
 
 The ten phases above are **build mode**, the default. A run started with the
-workflow input `mode: analysis` walks a separate, one-phase sequence instead. It
+workflow input `mode: bug-analysis` (or `story-analysis`; `analysis` = bug-analysis) walks a separate, one-phase sequence instead. It
 reads a bug report and the code, and opens a pull request that holds **one
 file**: a root-cause and impact analysis. It changes no code.
 
@@ -167,16 +167,12 @@ contract line and `.harness/repo_list.yaml` apply as in build mode.
 ### Story analysis (one story, several repos)
 
 A feature story that needs changes in more than one repo — frontend and
-backend, or several backend layers — goes through the same mode. Add one line
-to the story and run `mode: analysis`:
-
-```markdown
-**Analysis type:** story
-```
-
-(`feature` also works; no line, or `bug`, keeps the bug analysis.) The phase
-is still `bug_analysis`, so its model, timeout, attachments and reference-repo
-settings apply unchanged. What differs:
+backend, or several backend layers — goes through the same mode: run with
+`mode: story-analysis`. `mode: bug-analysis` is the bug analysis; the original
+`mode: analysis` still works and means bug-analysis. The kind is fixed at init
+(`RunState.analysis_kind`); a resume keeps it. The phase is still
+`bug_analysis`, so its model, timeout, attachments and reference-repo settings
+apply unchanged. What differs:
 
 | | Bug analysis | Story analysis |
 |---|---|---|

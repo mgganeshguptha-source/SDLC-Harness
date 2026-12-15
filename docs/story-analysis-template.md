@@ -2,7 +2,7 @@
 
 Use this when one story needs changes in more than one repository — a frontend
 and its backend, or several backend layers — or when you are not sure which
-repositories it touches. Run it with `mode: analysis` in the repo where the
+repositories it touches. Run it with `mode: story-analysis` in the repo where the
 story starts (usually the one with the screen or the API the story names). The
 run changes no code: it writes one document, reviewed in a pull request, that
 becomes the build story of every repository it names.
@@ -12,16 +12,14 @@ Put designs, prototypes (`.html`, images) and any contract you already have in
 the same folder. Mocked data only: the story and every attachment are scanned
 for PII/PHI before any model call.
 
-The line `**Analysis type:** story` is what makes it a story analysis. No
-contract line is needed: the analysis works out which repository needs which
-contract.
+`mode: story-analysis` is what makes it a story analysis (the caller workflow's
+mode list must offer it). No contract line is needed: the analysis works out
+which repository needs which contract.
 
 ---
 
 ```markdown
 # <feature id>: <story title>
-
-**Analysis type:** story
 
 **Release PRs:** <optional: #412, #418 — the release's pull requests, or None>
 

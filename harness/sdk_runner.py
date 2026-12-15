@@ -1612,7 +1612,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         _reference_block = _reference_prompt(
             repo_root, getattr(run, "reference_repos", None) or [], limit=_ref_limit,
             analysis=(phase.id == "bug_analysis"),
-            kind=_ANkind.analysis_kind(run.story or ""))
+            kind=_ANkind.run_kind(run))
     _story_ref = (f"{run.story_path or 'story'} @ {(run.story_sha256 or '')[:12]}"
                   .strip(" @"))
     _proposal_dir = f"{rr}/.harness/toolkit-proposal"
@@ -2068,7 +2068,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         )
     if phase.id == "bug_analysis":
         import analysis as _ANsp
-        if _ANsp.analysis_kind(story or "") == _ANsp.KIND_STORY:
+        if _ANsp.run_kind(run) == _ANsp.KIND_STORY:
             base["bug_analysis"] = _story_analysis_prompt(
                 story=story, analysis_file=analysis_file, src_main=src_main,
                 src_test=src_test, followup=_analysis_followup,
@@ -2339,10 +2339,10 @@ class SdkAgentRunner:
         _skip = ("pr-description",) if (_ut_mode and phase.id == "raise_pr") else ()
         _add = ()
         if phase.id == "bug_analysis":
-            # Bug report -> analyze-bug; story marked '**Analysis type:** story'
-            # -> analyze-story. Never both: they use different templates.
+            # mode bug-analysis -> analyze-bug; story-analysis -> analyze-story.
+            # Never both: they use different templates.
             import analysis as _ANsk
-            _k = _ANsk.analysis_kind(run.story or "")
+            _k = _ANsk.run_kind(run)
             _skip = _skip + tuple(n for k, n in _ANsk.SKILL_FOR_KIND.items() if k != _k)
             _add = (_ANsk.SKILL_FOR_KIND[_k],)
             self.log(f"  [analysis] kind: {_k} (skill {_ANsk.SKILL_FOR_KIND[_k]})")
@@ -2354,10 +2354,9 @@ class SdkAgentRunner:
         if _add and _add[0] == "analyze-story" and not any(
                 (e or {}).get("skill") == "analyze-story"
                 for e in (cap_manifest or {}).get("skills", [])):
-            msg = ("ANALYSIS: this is a story analysis ('**Analysis type:** story') but "
-                   "the toolkit has no analyze-story skill. Update the toolkit the run "
-                   "loads (toolkit_ref) to a version with skills/analyze-story, or "
-                   "remove the line to run a bug analysis.")
+            msg = ("ANALYSIS: this is a story analysis (mode: story-analysis) but the "
+                   "toolkit has no analyze-story skill. Update the toolkit the run "
+                   "loads (toolkit_ref) to a version with skills/analyze-story.")
             self.log("  ! " + msg)
             run.halt_detail = msg[:300]
             return AgentResult(errored=True, error_msg=msg)

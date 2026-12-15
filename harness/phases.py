@@ -296,12 +296,29 @@ _SEQUENCES = {MODE_BUILD: PHASES, MODE_ANALYSIS: ANALYSIS_PHASES,
 ALL_PHASES = PHASES + ANALYSIS_PHASES
 
 
+# The workflow's mode values that run ANALYSIS mode, and the kind of analysis
+# each one is. "analysis" (the original value) stays a bug analysis.
+ANALYSIS_MODE_KINDS = {"analysis": "bug", "bug-analysis": "bug",
+                       "story-analysis": "story"}
+# Every value the workflow's mode input accepts.
+MODE_INPUTS = (MODE_BUILD, "bug-analysis", "story-analysis", MODE_ANALYSIS, MODE_UNIT_TEST)
+
+
+def analysis_kind_for_mode(mode) -> str | None:
+    """'bug' / 'story' for a mode value that runs analysis mode, else None."""
+    m = str(mode or "").strip().lower().replace("_", "-")
+    return ANALYSIS_MODE_KINDS.get(m)
+
+
 def normalize_mode(mode) -> str:
     """'build' for anything that is not a known mode (None, '', old run-state
-    files written before modes existed)."""
+    files written before modes existed). bug-analysis / story-analysis are
+    analysis mode (the kind is kept on RunState.analysis_kind)."""
     m = str(mode or "").strip().lower().replace("_", "-")
     if m == "unittest":
         m = MODE_UNIT_TEST
+    if m in ANALYSIS_MODE_KINDS:
+        m = MODE_ANALYSIS
     return m if m in MODES else MODE_BUILD
 
 
