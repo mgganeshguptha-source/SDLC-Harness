@@ -396,7 +396,8 @@ knowledge_max_chars: 40000
 #   accepted : .png .jpg .jpeg (.webp .gif if the model lists them), .docx
 #              (converted to Markdown + its images), .pdf (text; a scanned PDF
 #              halts — export its pages as PNG), .md .txt .log .json .yaml .yml
-#              .csv .xml
+#              .csv .xml .ts, .html .htm (raw markup; inline base64 data is
+#              replaced by a placeholder)
 #   refused  : .doc (save as .docx), .xlsx/.xls (save as .csv), .pptx, .zip,
 #              anything else — the run halts and says why.
 # {feature_id} is replaced, e.g. stories/OP018-6418/.

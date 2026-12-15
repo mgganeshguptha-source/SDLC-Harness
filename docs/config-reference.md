@@ -230,8 +230,10 @@ phase time, not tokens (README: reference repos).
 
 - Accepted: `.png .jpg .jpeg` (`.webp .gif` if the model lists them), `.docx`
   (converted with its images), `.pdf` (text; a scanned PDF halts — export pages
-  as PNG), `.md .txt .log .json .yaml .yml .csv .xml`. Refused: `.doc`, `.xlsx`,
-  `.pptx`, `.zip`, anything else.
+  as PNG), `.md .txt .log .json .yaml .yml .csv .xml .ts`, `.html .htm` (sent
+  as raw markup, not converted; inline base64 data is replaced by a placeholder;
+  the PII scan decodes HTML entities). Refused: `.doc`, `.xlsx`, `.pptx`, `.zip`,
+  anything else.
 - Each phase in `attachment_phases` needs a vision model when there are images
   (checked before the call; `auto` cannot be checked — pin one).
 - The PII scan is deterministic, before any model call; a match halts with
