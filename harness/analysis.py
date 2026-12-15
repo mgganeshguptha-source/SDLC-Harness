@@ -1,8 +1,33 @@
 """
-analysis.py — the harness side of ANALYSIS MODE (bug-fix analysis).
+analysis.py — the harness side of ANALYSIS MODE (bug analysis and story analysis).
+
+TWO KINDS OF ANALYSIS, ONE MACHINERY
+  bug    (default) the input is a bug report; skill analyze-bug finds the root
+         cause and the impact of a fix.
+  story  the input is a feature story; the workflow's mode is story-analysis
+         (bug-analysis, or the original "analysis", is a bug analysis). Kept on
+         RunState.analysis_kind. Skill analyze-story works out which repositories the story changes,
+         in what order, what each one changes and the acceptance criteria of
+         each — so ONE story becomes the build story of every repo it touches
+         (frontend, backend, several backend layers).
+Both write the same kind of document and go through the same gates; the
+document is the story of each repo's later build run, which builds only its
+own repo's rows. Differences, all here or in the phase prompt: the skill and
+template, the wording of the PR and the halts, a contract row is required for
+every repo (not only when there are two or more), and the analysis run does
+not need the story's contract line (finding the contracts is its job).
+
+BUILD ORDER (both kinds, written by the harness)
+When the change spans more than one repo — or always, for a story analysis —
+the harness writes a "Build order" block under the stamp: the repos in the
+order they must be built (from the Contract dependencies rows: a provider
+before the repos that need its contract) and the exact steps for each. The
+model is not asked for the order: the harness derives it from the rows the
+reviewer can see and edit.
 
 In analysis mode the model writes ONE file, .harness/bug-analysis.md, following
-the toolkit's analyze-bug template. Everything else is done here, in code:
+the toolkit's analyze-bug (or analyze-story) template. Everything else is done
+here, in code:
 
   scan()       the ANALYSIS GATE. An open [NEEDS CLARIFICATION] line means the
                evidence was not enough to name a root cause; the run halts for
@@ -51,6 +76,37 @@ from pathlib import Path
 
 from clarification import _is_real_marker_line
 from phases import ANALYSIS_DOC
+
+# ---- kind of analysis ---------------------------------------------------------
+KIND_BUG = "bug"
+KIND_STORY = "story"
+SKILL_FOR_KIND = {KIND_BUG: "analyze-bug", KIND_STORY: "analyze-story"}
+_DOC_KIND_RX = re.compile(r"^>\s*-\s*Analysis type:\s*`?(bug|story)`?", re.IGNORECASE | re.MULTILINE)
+
+
+def run_kind(run) -> str:
+    """The kind of analysis a run does: 'story' when the workflow's mode was
+    story-analysis (RunState.analysis_kind), else 'bug' — so plain 'analysis'
+    and run-state files written before story analysis existed stay bug."""
+    k = str(getattr(run, "analysis_kind", "") or "").strip().lower()
+    return KIND_STORY if k == KIND_STORY else KIND_BUG
+
+
+def doc_kind(doc_text: str) -> str:
+    """The kind of a PUBLISHED analysis document: from the harness stamp, else
+    its title, else 'bug'."""
+    m = _DOC_KIND_RX.search(doc_text or "")
+    if m:
+        return m.group(1).lower()
+    first = next((ln for ln in (doc_text or "").splitlines() if ln.strip()), "")
+    if re.match(r"^#\s*story analysis", first.strip(), re.IGNORECASE):
+        return KIND_STORY
+    return KIND_BUG
+
+
+def input_name(kind: str) -> str:
+    """What the developer calls the analysis input, for messages."""
+    return "story" if kind == KIND_STORY else "bug report"
 
 # The engine-written block at the top of the published document. Replaced, not
 # appended, when a document that already has one is published again.
@@ -126,6 +182,7 @@ def analysed_source(repo_root: Path, run) -> dict:
         "story_path": getattr(run, "story_path", None) or "unknown",
         "story_sha256": (getattr(run, "story_sha256", None) or "")[:12] or "unknown",
         "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
+        "kind": run_kind(run),
         "actor": os.environ.get("GITHUB_ACTOR") or getattr(run, "actor", None) or "local",
     }
 
@@ -140,7 +197,9 @@ def stamp_block(src: dict) -> str:
         + "".join(f"> - Also read: `{o['repo']}` on `{o['branch']}` @ `{o['commit']}`\n"
                   for o in (src.get("other_repos") or []))
         + f"> - Analysed at (UTC): {src['analysed_at']}\n"
-        f"> - Bug report: `{src['story_path']}` @ `{src['story_sha256']}`\n"
+        f"> - Analysis type: {src.get('kind') or KIND_BUG}\n"
+        f"> - {'Story' if src.get('kind') == KIND_STORY else 'Bug report'}: "
+        f"`{src['story_path']}` @ `{src['story_sha256']}`\n"
         f"> - Harness run: {src['run_id']} by {src['actor']}\n"
         ">\n"
         "> File and line references below are valid for these commits. The code may\n"
@@ -197,17 +256,20 @@ def contract_rows(text: str, this_repo: str | None):
     return rows
 
 
-def contract_problems(rows, fix_repos: list) -> list:
+def contract_problems(rows, fix_repos: list, always: bool = False) -> list:
     """Every repo the fix changes needs a filled row when the fix spans more
     than one repo. [] when fine (a single-repo fix uses the bug report's line
-    when the table is missing)."""
+    when the table is missing). always=True (story analysis): a row is needed
+    for every repo, even one — the story has no contract line of its own."""
     import release_scope as _RS
-    if len(fix_repos or []) < 2:
+    if len(fix_repos or []) < (1 if always else 2):
         return []
     have = {_RS.short(r): v for r, v in (rows or {}).items()}
     missing = [r for r in fix_repos if not have.get(_RS.short(r))]
     if missing:
-        return [f"the fix changes more than one repo, and the '{CONTRACT_HEADING}' "
+        why = ("the change" if always and len(fix_repos) < 2
+               else "the fix changes more than one repo, and the")
+        return [f"{why} '{CONTRACT_HEADING}' "
                 f"table has no filled row for: " + ", ".join(missing)
                 + " (write None, or the owner/name of the repo whose changed "
                   "contract it needs)"]
@@ -259,6 +321,8 @@ def story_lines(text: str, bug_report: str, per_repo: dict | None = None) -> str
 
 
 FIX_HEADING = "Suggested code fix"
+# A story analysis calls the same section "Suggested implementation".
+FIX_HEADINGS = (FIX_HEADING, "Suggested implementation")
 AC_HEADING = "Acceptance criteria"
 # A template placeholder: <lower-case words>. "Mono<Owner>" or "List<String>"
 # in a criterion is code, not a placeholder.
@@ -268,6 +332,15 @@ _PLACEHOLDER_RE = re.compile(r"<[a-z][a-z0-9 /,.'()-]*>")
 def _section(text: str, heading: str):
     from release_scope import _section as _s
     return _s(text, heading)
+
+
+def _first_section(text: str, headings):
+    """Body of the first of `headings` the document has, else None."""
+    for h in headings:
+        body = _section(text, h)
+        if body is not None:
+            return body
+    return None
 
 
 def acceptance_criteria(text: str):
@@ -282,6 +355,8 @@ def acceptance_criteria(text: str):
 
 
 OPTIONS_HEADING = "Fix options"
+# A story analysis calls the same section "Implementation options".
+OPTIONS_HEADINGS = (OPTIONS_HEADING, "Implementation options")
 
 
 def _meaningful(body: str | None) -> bool:
@@ -303,9 +378,9 @@ def approved_fix(text: str) -> str | None:
     code fix section says something), "options" (the Fix options section has
     an option with a Change line, and either a Recommendation line or only one
     option left), or None."""
-    if _meaningful(_section(text, FIX_HEADING)):
+    if _meaningful(_first_section(text, FIX_HEADINGS)):
         return "suggested"
-    opts = _section(text, OPTIONS_HEADING)
+    opts = _first_section(text, OPTIONS_HEADINGS)
     if opts is None:
         return None
     opts_main = opts.split(f"### {_FILES_HEADING_PREFIX}")[0]
@@ -340,13 +415,16 @@ def content_problems(text: str, for_build: bool = False) -> list:
     problems = []
     if for_build:
         if approved_fix(text) is None:
-            problems.append(f"no approved fix: the '{FIX_HEADING}' section is empty and "
-                            f"'{OPTIONS_HEADING}' shows no option with a 'Change:' line "
+            problems.append(f"no approved fix: the '{FIX_HEADING}' (or 'Suggested "
+                            f"implementation') section is empty and "
+                            f"'{OPTIONS_HEADING}' (or 'Implementation options') shows "
+                            f"no option with a 'Change:' line "
                             f"(with a 'Recommendation:' line, or only one option left)")
     else:
-        fix = _section(text, FIX_HEADING)
+        fix = _first_section(text, FIX_HEADINGS)
         if not _meaningful(fix):
-            problems.append(f"no '{FIX_HEADING}' section, or it is empty")
+            problems.append(f"no '{FIX_HEADING}' (or 'Suggested implementation') "
+                            f"section, or it is empty")
     acs = acceptance_criteria(text)
     if not acs:
         problems.append(f"no '{AC_HEADING}' section, or it lists no criterion")
@@ -358,8 +436,95 @@ def content_problems(text: str, for_build: bool = False) -> list:
     return problems
 
 
+# ---- build order ----------------------------------------------------------------
+ORDER_BEGIN = "<!-- harness:build-order:begin -->"
+ORDER_END = "<!-- harness:build-order:end -->"
+_ORDER_RE = re.compile(re.escape(ORDER_BEGIN) + r".*?" + re.escape(ORDER_END) + r"\n*",
+                       re.DOTALL)
+
+
+def build_order(fix_repos: list, per_repo: dict | None) -> tuple[list, list]:
+    """The repos in the order they must be built, from the Contract
+    dependencies rows: a repo whose row names another repo of this change
+    comes after it. Ties keep the files table's order (the model was asked to
+    put providers first). Returns (steps, warnings); each step is
+    {"repo", "after": [repos of this change it waits for],
+     "external": [providers it needs that this change does not touch]}."""
+    import release_scope as _RS
+    repos = list(dict.fromkeys(fix_repos or []))
+    by_short = {_RS.short(r): r for r in repos}
+    needs, external = {}, {}
+    for r in repos:
+        val = ""
+        for k, v in (per_repo or {}).items():
+            if _RS.short(k) == _RS.short(r):
+                val = v or ""
+                break
+        deps, ext = [], []
+        if val and val != "None":
+            for part in re.split(r"[,;]", val):
+                part = part.strip().strip("`").strip()
+                if not part:
+                    continue
+                hit = by_short.get(_RS.short(part))
+                if hit and hit != r:
+                    deps.append(hit)
+                elif not hit:
+                    ext.append(part)
+        needs[r], external[r] = deps, ext
+    order, warnings, done = [], [], set()
+    pending = list(repos)
+    while pending:
+        ready = [r for r in pending if all(d in done for d in needs[r])]
+        if not ready:
+            warnings.append("the Contract dependencies rows form a cycle between "
+                            + ", ".join(pending) + " — they are listed in the files "
+                            "table's order; decide the order before building")
+            ready = list(pending)
+        for r in ready:
+            order.append(r)
+            done.add(r)
+            pending.remove(r)
+    steps = [{"repo": r, "after": needs[r], "external": external[r]} for r in order]
+    return steps, warnings
+
+
+def build_order_block(feature_id: str, steps: list, warnings: list, doc_path: str) -> str:
+    """The harness-written 'Build order' block of the published document."""
+    if not steps:
+        return ""
+    n = {s["repo"]: i + 1 for i, s in enumerate(steps)}
+    out = [ORDER_BEGIN, "## Build order (written by the harness)", "",
+           "Each repository is built by its own `mode: build` run, in that repository, "
+           "with this document as its story. The order comes from the Contract "
+           "dependencies table: edit that table, not this block.", "",
+           "| Step | Repository | Build after | Needs a contract from |",
+           "|---|---|---|---|"]
+    for i, s in enumerate(steps, 1):
+        after = ", ".join(f"step {n[a]} (`{a}`)" for a in s["after"]) or "—"
+        ext = ", ".join(f"`{e}` (not changed here)" for e in s["external"])
+        need = ", ".join([f"`{a}`" for a in s["after"]] + ([ext] if ext else [])) or "None"
+        out.append(f"| {i} | `{s['repo']}` | {after} | {need} |")
+    out += ["", "For each step, in order:", "",
+            f"1. Copy this document, unchanged, to `{doc_path}` on that repository's "
+            f"base branch.",
+            "2. When the step needs a contract from an earlier step: wait until that "
+            "step's pull request is merged, then put the provider's contract files in "
+            f"the same folder (`stories/{feature_id}/`) — its OpenAPI file for a backend "
+            "provider, its NgRx `store/` folder for an Angular one. The build run's "
+            "dependency check halts without them.",
+            f"3. Run the harness in that repository with `mode: build` and feature id "
+            f"`{feature_id}`. It builds only that repository's rows and checks only "
+            "the acceptance criteria tagged with it."]
+    for w in warnings or []:
+        out += ["", f"> **Check:** {w}."]
+    out += [ORDER_END, ""]
+    return "\n".join(out) + "\n"
+
+
 def publish(repo_root: Path, cfg, run, scope_block: str | None = None,
-            per_repo_contracts: dict | None = None) -> str:
+            per_repo_contracts: dict | None = None,
+            order_block: str | None = None) -> str:
     """Stamp the workspace document and copy it to the story folder. Returns the
     repo-relative path written. Raises FileNotFoundError when the model wrote
     no document (the executor's required-artifact check normally catches that
@@ -372,6 +537,11 @@ def publish(repo_root: Path, cfg, run, scope_block: str | None = None,
     out.parent.mkdir(parents=True, exist_ok=True)
     final = stamped(text, analysed_source(repo_root, run))
     final = story_lines(final, getattr(run, "story", "") or "", per_repo_contracts)
+    final = _ORDER_RE.sub("", final)
+    if order_block:
+        from release_scope import insert_block
+        final = insert_block(final, order_block,
+                             LINES_END if LINES_END in final else STAMP_END)
     if scope_block:
         from release_scope import insert_block
         final = insert_block(final, scope_block,
@@ -387,6 +557,12 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
     """The document-only pull request's text. Written by the harness: the PR
     holds one file, so a model summary of it would add cost and nothing else."""
     fid = run.feature_id
+    if run_kind(run) == KIND_STORY:
+        body = _story_pr_body(fid, rel, scope_lines)
+        p = Path(repo_root) / ".harness" / "pr-body.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+        return p
     body = (
         f"## Bug analysis for {fid} — for review\n\n"
         f"This pull request adds one file: `{rel}`. It holds the harness's "
@@ -423,3 +599,47 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(body, encoding="utf-8")
     return p
+
+
+def _story_pr_body(fid: str, rel: str, scope_lines: str = "") -> str:
+    return (
+        f"## Story analysis for {fid} — for review\n\n"
+        f"This pull request adds one file: `{rel}`. It holds the harness's "
+        "analysis of the story: which repositories it changes, in what order, what "
+        "each one changes and the acceptance criteria of each. **No code was "
+        "changed.**\n\n"
+        "### What to review\n\n"
+        "- [ ] Repositories: is every repository the story needs listed, and none "
+        "it does not?\n"
+        "- [ ] Current behaviour: do the cited files and lines show how it works today?\n"
+        "- [ ] Implementation option: is the recommended option the one you want built?\n"
+        "- [ ] Files: does each repository's list hold every file it must change?\n"
+        "- [ ] Contract dependencies and build order: does each repository name the "
+        "provider whose contract it needs? The harness's Build order block follows "
+        "that table.\n"
+        "- [ ] Impact and regression scope: is anything missing — a caller, a "
+        "consumer, shared data or configuration?\n"
+        f"{scope_lines}\n"
+        "- [ ] Suggested implementation: is it the change you want made in each "
+        "repository?\n"
+        "- [ ] Acceptance criteria: is each one tagged with the right repository "
+        "(`[repo: <name>]`), and are they the ones each build must meet? Edit, add "
+        "or remove criteria here.\n\n"
+        "Correct the document in this pull request where it is wrong, and fill "
+        "its **Lead approval** section. Merging this pull request is the approval.\n\n"
+        "### What happens next\n\n"
+        f"Follow the document's **Build order** block: for each repository, in "
+        f"order, copy `{rel}` unchanged to that repository's story folder on its "
+        f"base branch and run the harness there with `mode: build` and feature id "
+        f"`{fid}`. Each run builds only its own repository's rows and checks only "
+        "its own acceptance criteria. A repository that needs another one's "
+        "contract waits for that pull request to merge, and gets the provider's "
+        "contract files in its story folder.\n\n"
+        "### Limits of this analysis\n\n"
+        "- It was made by reading the code. Nothing was compiled or run.\n"
+        "- Other repositories were read only where the analysis asked for them "
+        "(listed at the top of the document) and only those in "
+        "`.harness/repo_list.yaml`. A repository not in that list cannot be found.\n"
+        "- File and line references are valid for the commits recorded at the top "
+        "of the document.\n"
+    )

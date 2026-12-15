@@ -22,6 +22,10 @@ class RunState:
     # code -> PR) or "analysis" (bug report -> root-cause and impact document ->
     # document-only PR). Set once at init from the workflow's `mode` input.
     mode: str = "build"
+    # Analysis mode only: "bug" (analyze-bug) or "story" (analyze-story). Set
+    # once at init from the workflow's mode (bug-analysis / story-analysis;
+    # plain "analysis" is bug). Older run-state files have no value: bug.
+    analysis_kind: str = "bug"
     # Analysis mode: repo-relative path the harness copied the approved-for-
     # review analysis document to (the story folder). The PR step carries
     # exactly this file. None until the analysis gate passes.

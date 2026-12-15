@@ -75,10 +75,10 @@ pattern. This is the one branch point in the spine.
 
 ---
 
-## Analysis mode (bug-fix analysis)
+## Analysis mode (bug analysis and story analysis)
 
 The ten phases above are **build mode**, the default. A run started with the
-workflow input `mode: analysis` walks a separate, one-phase sequence instead. It
+workflow input `mode: bug-analysis` (or `story-analysis`; `analysis` = bug-analysis) walks a separate, one-phase sequence instead. It
 reads a bug report and the code, and opens a pull request that holds **one
 file**: a root-cause and impact analysis. It changes no code.
 
@@ -164,9 +164,42 @@ Set a stronger model for the analysis with `phase_models: {bug_analysis: ...}`
 in `.harness/config.yaml`. The story's PII/PHI input guard, the mandatory
 contract line and `.harness/repo_list.yaml` apply as in build mode.
 
+### Story analysis (one story, several repos)
+
+A feature story that needs changes in more than one repo — frontend and
+backend, or several backend layers — goes through the same mode: run with
+`mode: story-analysis`. `mode: bug-analysis` is the bug analysis; the original
+`mode: analysis` still works and means bug-analysis. The kind is fixed at init
+(`RunState.analysis_kind`); a resume keeps it. The phase is still
+`bug_analysis`, so its model, timeout, attachments and reference-repo settings
+apply unchanged. What differs:
+
+| | Bug analysis | Story analysis |
+|---|---|---|
+| Skill / template | `analyze-bug` | `analyze-story` (toolkit) |
+| Story's contract line | required | not needed — finding the contracts is the analysis's job |
+| Contract dependencies table | required when 2+ repos | required for every repo, even one |
+| Sections the build reads | Fix options, Suggested code fix | Implementation options, Suggested implementation |
+| Build order block | when 2+ repos | always |
+
+**Build order.** The harness — not the model — writes a *Build order* block
+under the stamp from the Contract dependencies rows: a repo that needs another
+repo's contract comes after it (ties keep the files table's order; a cycle is
+flagged). Each step says what to do: copy the document unchanged to that repo's
+`stories/<feature_id>/<feature_id>-analysis.md`, wait for the provider's PR to
+merge and attach its contract files, run `mode: build`. The build run then works
+exactly as for a multi-repo bug analysis: only its own repo's rows, only the
+ACs tagged `[repo: <name>]` with it, its own contract row. See
+`docs/story-analysis-template.md`.
+
+Repos the story may touch must be in `.harness/repo_list.yaml` with good
+`purpose` lines — a repo not listed there cannot be found. Raise
+`reference_repos_max_analysis` (default 5) for stories that touch more repos.
+
 **Not built yet** (next steps): engine-side evidence collection (callers of the
 code a fix touches) and the evidence gates that rest on it; copying the
-analysis to the other repos a fix spans (done by hand today); a check in the
+analysis to the other repos a fix or story spans (done by hand today, following
+the Build order block); a check in the
 build run that the code the analysis cites has not
 changed since. Files a build run adds outside the analysis and the release are
 flagged in its PR, not blocked. Do not use analysis

@@ -2288,6 +2288,7 @@ class StateMachine:
         from config import HarnessConfig as _HCan
         doc = AN.workspace_doc(self.repo_root)
         questions = AN.scan(doc)
+        _kind = AN.run_kind(run)
         if questions:
             # The phase did not complete: its document is not reviewable yet.
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
@@ -2295,16 +2296,24 @@ class StateMachine:
                      f"open question(s); it was NOT published for review:")
             for q in questions:
                 self.log("      • " + q)
-            _sp = getattr(run, "story_path", None) or "the bug report"
+            _sp = getattr(run, "story_path", None) or f"the {AN.input_name(_kind)}"
             import os as _os
             _bb = (_os.environ.get("HARNESS_BASE_BRANCH") or "").strip()
             _where = f"on branch '{_bb}'" if _bb else "on the run's base branch"
-            self.log(
-                f"    The evidence was not enough to name a root cause. Add what is "
-                f"asked for to {_sp} {_where} (a stack trace, the log lines, exact "
-                f"reproduction steps, or the answer itself; files go in the story's "
-                f"folder), then re-run with resume=true and the SAME base. The draft "
-                f"is in this run's audit folder as bug-analysis.md.")
+            if _kind == AN.KIND_STORY:
+                self.log(
+                    f"    The story leaves these questions open. Answer them in {_sp} "
+                    f"{_where} (the answer itself, or a design or contract file in "
+                    f"the story's folder), then re-run with resume=true and the SAME "
+                    f"base. The draft is in this run's audit folder as "
+                    f"bug-analysis.md.")
+            else:
+                self.log(
+                    f"    The evidence was not enough to name a root cause. Add what is "
+                    f"asked for to {_sp} {_where} (a stack trace, the log lines, exact "
+                    f"reproduction steps, or the answer itself; files go in the story's "
+                    f"folder), then re-run with resume=true and the SAME base. The draft "
+                    f"is in this run's audit folder as bug-analysis.md.")
             try:
                 from state import current_run_id
                 run.clarification_log.append({
@@ -2384,14 +2393,16 @@ class StateMachine:
                 self.log("  [release-scope] every application file the fix changes "
                          "is inside the release PRs")
         else:
-            self.log("  [release-scope] no release PRs in the bug report — not checked")
+            self.log(f"  [release-scope] no release PRs in the {AN.input_name(_kind)} "
+                     f"— not checked")
         # ---- CONTRACT DEPENDENCIES, per repo ----
         # A fix in several repos needs a contract requirement for each: the
         # bug report's single line cannot be right for a provider and its
         # consumer. Every fix repo must have a filled row, or nothing is
         # published.
         _crow = AN.contract_rows(_text, _this)
-        _cprob2 = AN.contract_problems(_crow, _res["repos"])
+        _cprob2 = AN.contract_problems(_crow, _res["repos"],
+                                       always=(_kind == AN.KIND_STORY))
         if _cprob2:
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
             self.log("  ! ANALYSIS INCOMPLETE — " + "; ".join(_cprob2) + ". The document "
@@ -2403,16 +2414,29 @@ class StateMachine:
             run.save(self.harness_dir)
             return True
         _per_repo = None
-        if len(_res["repos"]) > 1:
+        if len(_res["repos"]) > 1 or (_kind == AN.KIND_STORY and _res["repos"]):
             _have = {RS.short(r): v for r, v in (_crow or {}).items()}
             _per_repo = {r: _have[RS.short(r)] for r in _res["repos"]}
             for r, v in _per_repo.items():
                 self.log(f"  [dependencies] {r} requires a new or changed contract from: {v}")
+        # ---- BUILD ORDER (harness-derived, from the contract rows) ----
+        _order_block = None
+        if _per_repo and (len(_res["repos"]) > 1 or _kind == AN.KIND_STORY):
+            _steps, _owarn = AN.build_order(_res["repos"], _per_repo)
+            for i, st in enumerate(_steps, 1):
+                self.log(f"  [build-order] step {i}: {st['repo']}"
+                         + (f" (after {', '.join(st['after'])})" if st["after"] else ""))
+            for w in _owarn:
+                self.log(f"  [build-order] WARNING: {w}")
+            _order_block = AN.build_order_block(
+                run.feature_id, _steps, _owarn,
+                AN.doc_rel(_HCan.load(self.harness_dir), run.feature_id))
         try:
             cfg = _HCan.load(self.harness_dir)
             rel = AN.publish(self.repo_root, cfg, run,
                              scope_block=RS.block(_scope, _res),
-                             per_repo_contracts=_per_repo)
+                             per_repo_contracts=_per_repo,
+                             order_block=_order_block)
             AN.write_pr_body(self.repo_root, run, rel,
                              scope_lines=RS.pr_body_lines(_scope, _res)
                              + self._analysis_test_setup_line(run, _res, _text))
@@ -2438,6 +2462,12 @@ class StateMachine:
         # Unit-test mode has no story and changes no contract: nothing to check.
         if (getattr(run, "mode", None) or "") == "unit-test":
             return False
+        # A story analysis finds the contracts between repos (its Contract
+        # dependencies table): the story itself need not name them.
+        if (getattr(run, "mode", None) or "") == "analysis":
+            import analysis as _ANk
+            if _ANk.run_kind(run) == _ANk.KIND_STORY:
+                return False
         try:
             from config import HarnessConfig as _HCdg
             cfg = _HCdg.load(self.harness_dir)

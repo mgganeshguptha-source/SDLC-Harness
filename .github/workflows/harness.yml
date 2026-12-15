@@ -55,7 +55,12 @@ on:
       mode:
         description: >-
           build (default): story -> context -> plan -> code -> review -> tests
-          -> test review -> AC validation -> PR with the code change. analysis: bug-fix analysis only — reads
+          -> test review -> AC validation -> PR with the code change.
+          story-analysis: analysis only, for a feature story that may span
+          several repos — opens a PR with ONE document (repos it changes, files
+          per repo, contract dependencies, a harness-written build order,
+          acceptance criteria tagged per repo) that becomes each repo's build
+          story. bug-analysis (or analysis, the original name): bug-fix analysis only — reads
           the bug report (stories/<feature_id>.md plus its evidence in
           stories/<feature_id>/) and the code, and opens a PR that holds ONE
           file, the root-cause and impact document with a suggested fix and
@@ -273,8 +278,8 @@ jobs:
         run: |
           MODE="${{ inputs.mode }}"
           case "$MODE" in
-            build|analysis|unit-test) echo "Run mode: $MODE" ;;
-            *) echo "::error title=Unknown mode::mode must be 'build', 'analysis' or 'unit-test' (got '$MODE'). The harness has not started."; exit 1 ;;
+            build|bug-analysis|story-analysis|analysis|unit-test) echo "Run mode: $MODE" ;;
+            *) echo "::error title=Unknown mode::mode must be 'build', 'bug-analysis', 'story-analysis' or 'unit-test' (got '$MODE'). The harness has not started."; exit 1 ;;
           esac
           if [ "${{ inputs.contract_only }}" = "true" ]; then
             echo "::error title=Contract-only mode removed::contract_only is no longer supported. Remove contract_only and contract_branch from the caller workflow. The harness has not started."
