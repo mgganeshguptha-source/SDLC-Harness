@@ -56,8 +56,22 @@ def test_zero_rates_switch_the_estimate_off():
 def test_record_carries_the_cost_fields():
     run = RunState(feature_id="OP-1", story="s", current_phase="context")
     rec = metrics.build_record(run, Path("."), _cfg(), log=quiet)
-    assert rec["schema_version"] == 16
+    assert rec["schema_version"] == 17
     for key in ("est_ai_credits_total", "est_usd_total",
                 "est_nano_aiu_per_credit", "est_usd_per_ai_credit"):
         assert key in rec
     assert rec["est_nano_aiu_per_credit"] == 1e9
+
+
+def test_record_names_the_kind_of_analysis():
+    run = RunState(feature_id="OP-1", story="s", current_phase="bug_analysis")
+    run.mode = "analysis"
+    run.analysis_kind = "story"
+    assert metrics.build_record(run, Path("."), _cfg(), log=quiet)["analysis_kind"] == "story"
+    run.analysis_kind = "bug"
+    assert metrics.build_record(run, Path("."), _cfg(), log=quiet)["analysis_kind"] == "bug"
+
+
+def test_build_runs_carry_no_analysis_kind():
+    run = RunState(feature_id="OP-1", story="s", current_phase="context")
+    assert metrics.build_record(run, Path("."), _cfg(), log=quiet)["analysis_kind"] is None
