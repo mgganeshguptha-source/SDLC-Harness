@@ -86,7 +86,9 @@ from pathlib import Path
 # v16: estimated cost — est_ai_credits_total / est_usd_total, plus the rates
 # used (est_nano_aiu_per_credit / est_usd_per_ai_credit), so a reader never has
 # to guess which repo config produced the figure. ESTIMATES (see _cost_estimate).
-SCHEMA_VERSION = 16
+# v17: analysis_kind (bug | story) on analysis-mode runs, null otherwise. Before
+# v17 a bug analysis and a story analysis were indistinguishable in the record.
+SCHEMA_VERSION = 17
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -191,6 +193,9 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         "run_id": _env("GITHUB_RUN_ID") or "local",
         "feature_id": getattr(run, "feature_id", None),
         "mode": getattr(run, "mode", None) or "build",
+        # bug | story on analysis runs (schema 17), null for build and unit-test.
+        "analysis_kind": ((str(getattr(run, "analysis_kind", None) or "bug").lower())
+                          if (getattr(run, "mode", None) or "") == "analysis" else None),
         "analysis_doc": getattr(run, "analysis_doc", None),
         "repo": _env("GITHUB_REPOSITORY"),
         "actor": getattr(run, "actor", None) or _env("GITHUB_ACTOR"),

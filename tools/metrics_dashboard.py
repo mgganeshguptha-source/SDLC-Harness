@@ -114,6 +114,24 @@ def cost_of(doc, total_nano, nano_per_credit, usd_per_credit):
     return credits, usd, nano_per_credit, (usd_per_credit if usd_per_credit > 0 else None), "default"
 
 
+def work_type(doc):
+    """build | bug_analysis | story_analysis | unit_test, from the record's mode.
+
+    analysis_kind (schema 17, metrics.py) says which kind of analysis ran. Older analysis
+    records do not carry it; they count as bug analysis, the only kind that
+    existed before story analysis was added (Dec 2026).
+    """
+    mode = str(doc.get("mode") or "build").strip().lower().replace("_", "-")
+    if mode in ("unit-test", "unittest"):
+        return "unit_test"
+    if mode in ("analysis", "bug-analysis", "story-analysis"):
+        kind = str(doc.get("analysis_kind") or "").strip().lower()
+        if mode == "story-analysis" or kind == "story":
+            return "story_analysis"
+        return "bug_analysis"
+    return "build"
+
+
 def normalise(doc, source, nano_per_credit=DEFAULT_NANO_PER_CREDIT,
               usd_per_credit=DEFAULT_USD_PER_CREDIT):
     """Turn one metrics JSON into the compact record the page uses."""
@@ -163,6 +181,8 @@ def normalise(doc, source, nano_per_credit=DEFAULT_NANO_PER_CREDIT,
     return {
         "repo": str(doc.get("repo") or "unknown repo"),
         "f": str(doc.get("feature_id")),
+        "wt": work_type(doc),
+        "akind": bool(doc.get("analysis_kind")),
         "id": str(doc.get("run_id")),
         "actor": str(doc.get("actor") or ""),
         "t": started,
@@ -257,7 +277,7 @@ def build_html(runs, skipped, unreadable, title):
                 phases.append(name)
     meta = {
         "title": title,
-        "generated": datetime.datetime.now().strftime("%d %b %Y %H:%M"),
+        "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "phases": phases,
         "files": len(runs),
         "skipped": skipped,
@@ -308,6 +328,17 @@ select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outlin
 .tile.cost{border-left-color:var(--navy);cursor:default}
 .tile.cost:hover{filter:none}
 section.full{margin-bottom:16px}
+table.types{margin:0}
+table.types td,table.types th{padding:9px 12px}
+table.types tr.total td{font-weight:bold;border-top:2px solid var(--axis)}
+table.types td.lab{color:var(--ink);font-weight:bold}
+table.types td.lab small,table.types td small{display:block;font-weight:normal;color:var(--muted);font-size:12px}
+button.cnt{font:inherit;color:var(--accent);background:none;border:0;padding:2px 6px;margin:-2px -6px;border-radius:4px;cursor:pointer;font-variant-numeric:tabular-nums;text-decoration:underline;text-decoration-color:var(--axis);text-underline-offset:3px}
+button.cnt:hover{background:var(--panel)} button.cnt.sel{background:var(--navy);color:#fff;text-decoration:none}
+button.cnt[disabled]{color:var(--muted);text-decoration:none;cursor:default}
+.tiles.cost3{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.tile:not(button){cursor:default}
+.tile:not(button):hover{filter:none}
 td.reason{overflow-wrap:anywhere;min-width:32ch}
 .showing{font-size:13px;color:var(--ink-2);margin:0 0 12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .showing button{font:12.5px var(--font);color:var(--accent);background:#fff;border:1px solid var(--accent);border-radius:999px;padding:2px 10px;cursor:pointer}
@@ -366,7 +397,13 @@ button.tog span{display:inline-block;width:14px}
   </div>
 </header>
 
-<div class="tiles" id="tiles"></div>
+<div class="tiles cost3" id="tiles"></div>
+
+<section class="full">
+  <h2>Work by type</h2>
+  <p class="sub">Each kind of harness run counted on its own. A finished bug analysis is a finished analysis, not a fixed bug: the fix is a separate build run. Select a number to list those items in the Stories table.</p>
+  <div class="scroll"><table class="types" id="types"></table></div>
+</section>
 
 <div class="grid">
   <section>
@@ -434,7 +471,7 @@ button.tog span{display:inline-block;width:14px}
 
 <section id="storiesSec">
   <h2>Stories</h2>
-  <p class="sub">One row per story. Open a row to see each run behind it. Select a tile at the top to list only the stories or runs it counts.</p>
+  <p class="sub">One row per story and type of work. Open a row to see each run behind it.</p>
   <div class="showing" id="showing"></div>
   <div class="scroll"><table id="stories"></table></div>
 </section>
@@ -468,17 +505,18 @@ const median=xs=>{if(!xs.length)return null;const a=xs.slice().sort((x,y)=>x-y),
 const dur=s=>{s=Math.round(Number(s)||0);if(s<60)return s+' sec';const m=Math.floor(s/60),x=s%60;
   if(m<60)return m+' min'+(x?' '+x+' sec':'');return Math.floor(m/60)+' h'+(m%60?' '+(m%60)+' min':'')};
 const openRows=new Set();
+// Kinds of work, in the order the table lists them.
+const TYPES=[['build','Build story','story in, reviewed pull request out'],['bug_analysis','Bug analysis','root cause and fix plan; the fix is a later build run'],['story_analysis','Story analysis','repos a story changes, and per-repo stories'],['unit_test','Unit testing','tests added to existing code']];
+const TYPE_NAME={};TYPES.forEach(t=>TYPE_NAME[t[0]]=t[1]);
+// All times are shown in US Eastern time (EST, or EDT in summer).
+const ETF=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'short'});
+function et(iso){if(!iso)return null;const d=new Date(iso);if(isNaN(d))return null;const p={};ETF.formatToParts(d).forEach(x=>p[x.type]=x.value);
+  return {day:p.year+'-'+p.month+'-'+p.day,full:p.year+'-'+p.month+'-'+p.day+' '+p.hour+':'+p.minute+' '+p.timeZoneName}}
+RUNS.forEach(r=>{const e=et(r.t);if(e){r.d=e.day;r.tt=e.full}else{r.tt=r.t}});
 // The tile the reader selected: it limits the Stories table to what the tile counts.
 // story: a test on a story (its latest run decides). run: a test on a single run.
-const TILES={
-  all:{label:'Stories attempted',story:s=>true},
-  done:{label:'Stories completed',story:s=>s.last.st==='done'},
-  open:{label:'Stories not finished yet',story:s=>s.last.st!=='done'},
-  runs:{label:'Runs',run:r=>true},
-  halted:{label:'Runs halted by a gate',run:r=>kind(r.st)==='halted'},
-  clar:{label:'Runs that stopped for clarification',run:r=>kind(r.st)==='needs_input'}
-};
-let sel='';
+const WHICH={all:['attempted',s=>true],done:['completed',s=>s.last.st==='done'],open:['not finished',s=>s.last.st!=='done']};
+let sel=null; // {t: type or '' for all types, w: 'all' | 'done' | 'open'}
 
 function fill(sel,opts){sel.innerHTML=opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('')}
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -500,11 +538,11 @@ function render(){
   const repo=$('fRepo').value, month=$('fMonth').value;
   const runs=RUNS.filter(r=>(!repo||r.repo===repo)&&(!month||r.d.slice(0,7)===month));
   const by={}, order=[];
-  runs.forEach(r=>{const k=r.repo+'|'+r.f;if(!by[k]){by[k]=[];order.push(k)}by[k].push(r)});
+  runs.forEach(r=>{const k=r.repo+'|'+r.f+'|'+r.wt;if(!by[k]){by[k]=[];order.push(k)}by[k].push(r)});
   const stories=order.map(k=>{
     const rs=by[k], last=rs[rs.length-1];
     let acRun=null; for(let i=rs.length-1;i>=0;i--){if(rs[i].ac){acRun=rs[i];break}}
-    return {k,f:last.f,repo:last.repo,rs,last,
+    return {k,f:last.f,repo:last.repo,wt:last.wt,rs,last,
       cl:rs.reduce((a,r)=>a+r.cl,0),aiu:rs.reduce((a,r)=>a+r.aiu,0),
       cr:sumN(rs,r=>r.cr),usd:sumN(rs,r=>r.usd),
       lb:rs.reduce((a,r)=>a+Object.keys(r.lb).reduce((x,y)=>x+r.lb[y],0),0),
@@ -515,29 +553,30 @@ function render(){
   const done=stories.filter(s=>s.last.st==='done').length;
   const stopped=runs.filter(r=>r.st!=='done');
   const days=runs.map(r=>r.d).filter(Boolean).sort();
-  $('meta').textContent='Generated '+META.generated+(runs.length&&days.length?' · runs from '+days[0]+' to '+days[days.length-1]:'')+' · '+plural(new Set(runs.map(r=>r.repo)).size,'repository').replace('repositorys','repositories');
+  const gen=et(META.generated);
+  $('meta').textContent='Generated '+(gen?gen.full:META.generated)+(runs.length&&days.length?' · runs from '+days[0]+' to '+days[days.length-1]:'')+' · '+plural(new Set(runs.map(r=>r.repo)).size,'repository').replace('repositorys','repositories');
 
-  // Story tiles describe where each story stands NOW (its latest run). Run tiles
-  // count every run, including earlier attempts of stories completed since.
-  const open=stories.filter(s=>s.last.st!=='done');
-  const waitNow=open.filter(s=>kind(s.last.st)==='needs_input').length, haltNow=open.length-waitNow;
-  const nHalt=stopped.filter(r=>kind(r.st)==='halted').length, nClar=stopped.filter(r=>kind(r.st)==='needs_input').length;
+  // Tiles: runs and estimated cost. Counts by kind of work are in the table below.
+  const totalUsd=sumN(runs,r=>r.usd), stoppedUsd=sumN(stopped,r=>r.usd);
+  const nHalt=stopped.filter(r=>kind(r.st)==='halted').length, nClar=stopped.length-nHalt;
+  const doneItems=stories.filter(s=>s.last.st==='done'), firstTime=doneItems.filter(s=>s.rs.length===1).length;
+  const devs=new Set(runs.map(r=>r.actor).filter(Boolean)).size, nRepos=new Set(runs.map(r=>r.repo)).size;
   $('tiles').innerHTML=[
-    ['all','',stories.length,'Stories attempted',''],
-    ['done','good',done,'Stories completed',stories.length?done+' of '+stories.length+' (latest run finished)':''],
-    ['open','wait',open.length,'Stories not finished yet',open.length?waitNow+' waiting on clarification, '+haltNow+' halted':'latest run of every story finished'],
-    ['runs','',runs.length,'Runs',stories.length?f1(runs.length/stories.length)+' per story on average':''],
-    ['halted','bad',nHalt,'Runs halted by a gate','all attempts, including stories completed later'],
-    ['clar','',nClar,'Runs that stopped for clarification','all attempts, including stories completed later']
-  ].map(t=>`<button type="button" class="tile ${t[1]}${sel===t[0]?' sel':''}" data-tile="${t[0]}" aria-pressed="${sel===t[0]}" title="List these in the Stories table"><b>${t[2]}</b><span>${t[3]}</span><small>${t[4]}</small></button>`).join('');
-  // Cost tiles: estimates, not filters.
-  const totalUsd=sumN(runs,r=>r.usd);
-  const doneCost=stories.filter(s=>s.last.st==='done'&&s.usd!=null).map(s=>s.usd);
-  const stoppedUsd=sumN(stopped,r=>r.usd);
-  $('tiles').innerHTML+=[
-    [usd(totalUsd),'Est. total cost',crd(sumN(runs,r=>r.cr))+' AI credits, all runs shown'],
-    [usd(median(doneCost)),'Est. cost per completed story',doneCost.length?'median of '+plural(doneCost.length,'story').replace('storys','stories')+', all their runs':'no completed story with a cost']
-  ].map(t=>`<div class="tile cost" title="Estimate. See the notes at the foot of the page."><b>${t[0]}</b><span>${t[1]}</span><small>${esc(t[2])}</small></div>`).join('');
+    ['',runs.length,'Harness runs',(runs.length-stopped.length)+' finished, '+nHalt+' halted, '+nClar+' stopped for clarification'],
+    ['cost',usd(totalUsd),'Est. total cost',crd(sumN(runs,r=>r.cr))+' AI credits, every run: finished, halted and stopped'],
+    ['good',doneItems.length?Math.round(firstTime/doneItems.length*100)+'%':'—','Completed on the first run',doneItems.length?firstTime+' of '+doneItems.length+' completed items needed one run':'nothing completed yet'],
+    ['',doneItems.length?f1(doneItems.reduce((a,s)=>a+s.rs.length,0)/doneItems.length):'—','Average runs per completed item','including halted and clarification runs'],
+    ['',devs,devs===1?'Developer using the harness':'Developers using the harness','across '+plural(nRepos,'repository').replace('repositorys','repositories')]
+  ].map(t=>`<div class="tile ${t[0]}"><b>${t[1]}</b><span>${t[2]}</span><small>${esc(t[3])}</small></div>`).join('');
+
+  // Work by type: one row per kind of run, then a total.
+  const cnt=(t,w,n)=>`<button type="button" class="cnt${sel&&sel.t===t&&sel.w===w?' sel':''}" data-t="${t}" data-w="${w}"${n?'':' disabled'}>${n}</button>`;
+  const row=(t,label,hint,ss,rr)=>{const tk=t==='*'?'':t,dn=ss.filter(s=>s.last.st==='done'),op=ss.filter(s=>s.last.st!=='done');
+    const wait=op.filter(s=>kind(s.last.st)==='needs_input').length, med=median(dn.filter(s=>s.usd!=null).map(s=>s.usd));
+    return `<tr${t==='*'?' class="total"':''}><td class="lab">${esc(label)}${hint?'<small>'+esc(hint)+'</small>':''}</td><td class="n">${cnt(tk,'all',ss.length)}</td><td class="n">${cnt(tk,'done',dn.length)}</td><td class="n">${cnt(tk,'open',op.length)}${op.length?'<small>'+wait+' waiting, '+(op.length-wait)+' halted</small>':''}</td><td class="n">${rr.length}</td><td class="n">${usd(sumN(rr,r=>r.usd))}</td><td class="n">${t==='*'?'':usd(med)}</td></tr>`};
+  $('types').innerHTML='<tr><th>Type</th><th class="n">Attempted</th><th class="n">Completed</th><th class="n">Not finished</th><th class="n">Runs</th><th class="n">Est. cost, all runs</th><th class="n">Est. cost per completed (median)</th></tr>'+
+    TYPES.map(t=>row(t[0],t[1],t[2],stories.filter(s=>s.wt===t[0]),runs.filter(r=>r.wt===t[0]))).join('')+
+    row('*','All types','',stories,runs);
 
   const g={}; stopped.forEach(r=>{const k=gateOf(r);g[k]=(g[k]||0)+1});
   bars($('halts'),Object.keys(g).map(k=>({k:gateName(k),v:g[k]})).sort((a,b)=>b.v-a.v),v=>plural(v,'run'));
@@ -571,20 +610,21 @@ function render(){
     val.innerHTML=esc(usd(u[p]))+' <em>('+esc(crd(uc[p]))+' cr) '+esc(topKey(mc[p]||{}))+'</em>'});
   bars($('time'),PH.filter(p=>tc[p]).map(p=>({k:p,v:tm[p]/tc[p]})),v=>dur(v));
 
-  const T=TILES[sel]||null, runF=T&&T.run||null;
-  const shown=!T?stories:(T.story?stories.filter(T.story):stories.filter(s=>s.rs.some(runF)));
-  const shownRuns=runF?shown.reduce((a,s)=>a+s.rs.filter(runF).length,0):0;
-  $('showing').innerHTML=T?`<span>Showing: <b>${esc(T.label)}</b> — ${runF?plural(shownRuns,'run')+' in '+plural(shown.length,'story').replace('storys','stories'):plural(shown.length,'story').replace('storys','stories')}${runF?' (only the matching runs are listed under each story)':''}</span><button type="button" id="clearSel">Show all stories</button>`:'';
-  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th>Last run</th></tr>'+shown.map(s=>{
+  const runF=null;
+  const shown=!sel?stories:stories.filter(s=>(!sel.t||s.wt===sel.t)&&WHICH[sel.w][1](s));
+  $('showing').innerHTML=sel?`<span>Showing: <b>${esc(sel.t?TYPE_NAME[sel.t]:'All types')}, ${esc(WHICH[sel.w][0])}</b> — ${plural(shown.length,'item')}</span><button type="button" id="clearSel">Show all</button>`:'';
+  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Type</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th>Last run</th></tr>'+shown.map(s=>{
     const o=openRows.has(s.k)||!!runF, rows=runF?s.rs.filter(runF):s.rs;
-    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n">${crd(s.cr)}</td><td class="n">${usd(s.usd)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
-    (o?`<tr class="runs"><td colspan="11"><table><tr><th>Started (UTC)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th class="n">Wall clock</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.t.replace('T',' ').replace('Z','').slice(0,16))}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${crd(r.cr)}${r.ok===false?' *':''}</td><td class="n">${usd(r.usd)}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
+    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td class="nw">${esc(TYPE_NAME[s.wt]||s.wt)}</td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n">${crd(s.cr)}</td><td class="n">${usd(s.usd)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
+    (o?`<tr class="runs"><td colspan="12"><table><tr><th>Started (US Eastern)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th class="n">Wall clock</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.tt)}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${crd(r.cr)}${r.ok===false?' *':''}</td><td class="n">${usd(r.usd)}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
   }).join(''):'<tr><td class="empty">No stories in this selection.</td></tr>';
 
   const bad=runs.filter(r=>r.ok===false).length, nototal=runs.filter(r=>r.ok===null).length;
   const notes=[
     'Cost is an ESTIMATE: the nano-AIU the Copilot SDK reported, converted to AI credits and USD. The nano-AIU-to-credit rate is inferred from sample runs and is not documented by GitHub. Reconcile with the organisation\'s Copilot billing report before quoting it as spend. Rates used: '+rateText(runs)+'.',
-    'Story tiles count stories by their latest run. Run tiles count every run, so a run that halted or stopped for clarification stays counted after a later run completed the story.',
+    'Completed on the first run and average runs count completed items only, using the runs shown (a month filter can hide earlier runs of an item). Developers are counted, never ranked.',
+    'All dates and times are US Eastern (EST, or EDT in summer). The month filter uses Eastern dates.',
+    'An item is one story (feature id) in one repository for one type of work, judged by its latest run: completed when that run finished. A bug that was analysed and then fixed appears twice, once as Bug analysis and once as Build story.',
     'Story cost is the sum of its runs. A story is completed when its latest run finished with status done; the AC verdict is shown separately. ↻ marks a resumed run.',
     'Wall clock is the whole workflow run and is longer than the sum of phase times.',
     'Figures describe pilot runs and are observations, not benchmarks.',
@@ -594,14 +634,16 @@ function render(){
   if(nototal){notes.push(plural(nototal,'run')+' in this selection had no run total; usage was summed from the phases.')}
   const nDef=runs.filter(r=>r.cs==='default').length, nNone=runs.filter(r=>r.cs==='').length;
   if(nDef){notes.push(plural(nDef,'run')+' came from metrics files older than schema 16, which store no cost; their cost was converted here at the default rates above, not at the repo\'s own configured rates.')}
+  const nOldA=runs.filter(r=>r.wt==='bug_analysis'&&!r.akind).length;
+  if(nOldA){notes.push(plural(nOldA,'analysis run')+' came from metrics files that do not record the kind of analysis, and are counted as Bug analysis.')}
   if(nNone){notes.push(plural(nNone,'run')+' had no cost figure (no usage reported, or the estimate is switched off in the repo config) and show —.')}
   $('notes').innerHTML=notes.map(n=>'<li>'+esc(n)+'</li>').join('');
 }
 
-$('tiles').addEventListener('click',e=>{const b=e.target.closest('[data-tile]');if(!b)return;
-  sel=sel===b.dataset.tile?'':b.dataset.tile;render();
+$('types').addEventListener('click',e=>{const b=e.target.closest('button.cnt');if(!b||b.disabled)return;
+  const n={t:b.dataset.t,w:b.dataset.w};sel=sel&&sel.t===n.t&&sel.w===n.w?null:n;render();
   if(sel){$('storiesSec').scrollIntoView({behavior:'smooth',block:'start'})}});
-$('showing').addEventListener('click',e=>{if(e.target.id==='clearSel'){sel='';render()}});
+$('showing').addEventListener('click',e=>{if(e.target.id==='clearSel'){sel=null;render()}});
 $('fRepo').addEventListener('change',render);
 $('fMonth').addEventListener('change',render);
 $('stories').addEventListener('click',e=>{const b=e.target.closest('button.tog');if(!b)return;const k=b.dataset.k;if(openRows.has(k)){openRows.delete(k)}else{openRows.add(k)}render()});
