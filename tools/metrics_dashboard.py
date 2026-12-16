@@ -328,6 +328,14 @@ select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outlin
 .tile.cost{border-left-color:var(--navy);cursor:default}
 .tile.cost:hover{filter:none}
 section.full{margin-bottom:16px}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.seg button{font:13px var(--font);color:var(--ink-2);background:#fff;border:1px solid var(--axis);border-radius:999px;padding:4px 12px;cursor:pointer}
+.seg button[aria-selected="true"]{background:var(--navy);border-color:var(--navy);color:#fff}
+.seg button[disabled]{color:var(--neutral);cursor:default}
+.tsum{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:0 0 14px}
+.tsum div{background:var(--panel);border-radius:6px;padding:8px 10px}
+.tsum b{display:block;font-size:18px;color:var(--ink)}
+.tsum span{font-size:12px;color:var(--muted)}
 table.types{margin:0}
 table.types td,table.types th{padding:9px 12px}
 table.types tr.total td{font-weight:bold;border-top:2px solid var(--axis)}
@@ -463,8 +471,10 @@ button.tog span{display:inline-block;width:14px}
     <div class="bars" id="usage"></div>
   </section>
   <section>
-    <h2>Time by phase</h2>
-    <p class="sub">Average time one run spends in each phase it executed.</p>
+    <h2>Time by type of work</h2>
+    <p class="sub">Average time taken for each type, then the average time one run spends in each phase. Choose a type.</p>
+    <div class="seg" id="timeTabs" role="tablist"></div>
+    <div class="tsum" id="timeSum"></div>
     <div class="bars" id="time"></div>
   </section>
 </div>
@@ -516,7 +526,8 @@ RUNS.forEach(r=>{const e=et(r.t);if(e){r.d=e.day;r.tt=e.full}else{r.tt=r.t}});
 // The tile the reader selected: it limits the Stories table to what the tile counts.
 // story: a test on a story (its latest run decides). run: a test on a single run.
 const WHICH={all:['attempted',s=>true],done:['completed',s=>s.last.st==='done'],open:['not finished',s=>s.last.st!=='done']};
-let sel=null; // {t: type or '' for all types, w: 'all' | 'done' | 'open'}
+let sel=null;
+let timeType=null; // type shown in the Time by type of work panel // {t: type or '' for all types, w: 'all' | 'done' | 'open'}
 
 function fill(sel,opts){sel.innerHTML=opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('')}
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -608,7 +619,20 @@ function render(){
   // Credits beside each phase's USD.
   [...$('usage').querySelectorAll('.bar')].forEach((el,i)=>{const p=PH.filter(p=>u[p])[i];const val=el.querySelector('.val');
     val.innerHTML=esc(usd(u[p]))+' <em>'+esc(topKey(mc[p]||{}))+'</em>'});
-  bars($('time'),PH.filter(p=>tc[p]).map(p=>({k:p,v:tm[p]/tc[p]})),v=>dur(v));
+  // Time by type of work: one type at a time.
+  const has=TYPES.filter(t=>runs.some(r=>r.wt===t[0])).map(t=>t[0]);
+  if(!has.includes(timeType)){timeType=has[0]||null}
+  $('timeTabs').innerHTML=TYPES.map(t=>`<button type="button" role="tab" data-tt="${t[0]}" aria-selected="${t[0]===timeType}"${has.includes(t[0])?'':' disabled'}>${esc(t[1])}</button>`).join('');
+  const tr=runs.filter(r=>r.wt===timeType), ti=stories.filter(s=>s.wt===timeType&&s.last.st==='done');
+  const avg=xs=>xs.length?xs.reduce((a,x)=>a+x,0)/xs.length:null;
+  const aRun=avg(tr.map(r=>r.dur||0)), aDone=avg(ti.map(s=>s.rs.reduce((a,r)=>a+(r.dur||0),0)));
+  $('timeSum').innerHTML=timeType?[
+    [aRun==null?'—':dur(aRun),'Average time per run ('+plural(tr.length,'run')+')'],
+    [aDone==null?'—':dur(aDone),'Average time to complete an item, all attempts ('+plural(ti.length,'item')+')']
+  ].map(x=>`<div><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>`).join(''):'';
+  const pt={},pc={};
+  tr.forEach(r=>r.ph.forEach(p=>{if(r.pd[p]){pt[p]=(pt[p]||0)+r.pd[p];pc[p]=(pc[p]||0)+1}}));
+  bars($('time'),PH.filter(p=>pc[p]).map(p=>({k:p,v:pt[p]/pc[p]})),v=>dur(v));
 
   const runF=null;
   const shown=!sel?stories:stories.filter(s=>(!sel.t||s.wt===sel.t)&&WHICH[sel.w][1](s));
@@ -643,6 +667,7 @@ function render(){
 $('types').addEventListener('click',e=>{const b=e.target.closest('button.cnt');if(!b||b.disabled)return;
   const n={t:b.dataset.t,w:b.dataset.w};sel=sel&&sel.t===n.t&&sel.w===n.w?null:n;render();
   if(sel){$('storiesSec').scrollIntoView({behavior:'smooth',block:'start'})}});
+$('timeTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tt]');if(!b||b.disabled)return;timeType=b.dataset.tt;render()});
 $('showing').addEventListener('click',e=>{if(e.target.id==='clearSel'){sel=null;render()}});
 $('fRepo').addEventListener('change',render);
 $('fMonth').addEventListener('change',render);
