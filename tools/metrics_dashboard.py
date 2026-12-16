@@ -459,7 +459,7 @@ button.tog span{display:inline-block;width:14px}
 <div class="grid">
   <section>
     <h2>Cost by phase</h2>
-    <p class="sub">Estimated USD, with AI credits in brackets, summed over the runs shown. Most-used model in grey.</p>
+    <p class="sub">Estimated USD, summed over the runs shown. Most-used model in grey.</p>
     <div class="bars" id="usage"></div>
   </section>
   <section>
@@ -563,7 +563,7 @@ function render(){
   const devs=new Set(runs.map(r=>r.actor).filter(Boolean)).size, nRepos=new Set(runs.map(r=>r.repo)).size;
   $('tiles').innerHTML=[
     ['',runs.length,'Harness runs',(runs.length-stopped.length)+' finished, '+nHalt+' halted, '+nClar+' stopped for clarification'],
-    ['cost',usd(totalUsd),'Est. total cost',crd(sumN(runs,r=>r.cr))+' AI credits, every run: finished, halted and stopped'],
+    ['cost',usd(totalUsd),'Est. total cost','every run: finished, halted and stopped'],
     ['good',doneItems.length?Math.round(firstTime/doneItems.length*100)+'%':'—','Completed on the first run',doneItems.length?firstTime+' of '+doneItems.length+' completed items needed one run':'nothing completed yet'],
     ['',doneItems.length?f1(doneItems.reduce((a,s)=>a+s.rs.length,0)/doneItems.length):'—','Average runs per completed item','including halted and clarification runs'],
     ['',devs,devs===1?'Developer using the harness':'Developers using the harness','across '+plural(nRepos,'repository').replace('repositorys','repositories')]
@@ -607,16 +607,16 @@ function render(){
   bars($('usage'),PH.filter(p=>u[p]).map(p=>({k:p,v:u[p],note:topKey(mc[p]||{})})),v=>usd(v));
   // Credits beside each phase's USD.
   [...$('usage').querySelectorAll('.bar')].forEach((el,i)=>{const p=PH.filter(p=>u[p])[i];const val=el.querySelector('.val');
-    val.innerHTML=esc(usd(u[p]))+' <em>('+esc(crd(uc[p]))+' cr) '+esc(topKey(mc[p]||{}))+'</em>'});
+    val.innerHTML=esc(usd(u[p]))+' <em>'+esc(topKey(mc[p]||{}))+'</em>'});
   bars($('time'),PH.filter(p=>tc[p]).map(p=>({k:p,v:tm[p]/tc[p]})),v=>dur(v));
 
   const runF=null;
   const shown=!sel?stories:stories.filter(s=>(!sel.t||s.wt===sel.t)&&WHICH[sel.w][1](s));
   $('showing').innerHTML=sel?`<span>Showing: <b>${esc(sel.t?TYPE_NAME[sel.t]:'All types')}, ${esc(WHICH[sel.w][0])}</b> — ${plural(shown.length,'item')}</span><button type="button" id="clearSel">Show all</button>`:'';
-  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Type</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th>Last run</th></tr>'+shown.map(s=>{
+  $('stories').innerHTML=shown.length?'<tr><th>Story</th><th>Type</th><th>Repository</th><th>Latest status</th><th>AC verdict</th><th class="n">Runs</th><th class="n">Questions</th><th class="n">Criteria met</th><th class="n">Loopbacks</th><th class="n">Time taken</th><th class="n">Est. cost (USD)</th><th>Last run</th></tr>'+shown.map(s=>{
     const o=openRows.has(s.k)||!!runF, rows=runF?s.rs.filter(runF):s.rs;
-    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td class="nw">${esc(TYPE_NAME[s.wt]||s.wt)}</td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n">${crd(s.cr)}</td><td class="n">${usd(s.usd)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
-    (o?`<tr class="runs"><td colspan="12"><table><tr><th>Started (US Eastern)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Est. AI credits</th><th class="n">Est. cost (USD)</th><th class="n">Wall clock</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.tt)}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${crd(r.cr)}${r.ok===false?' *':''}</td><td class="n">${usd(r.usd)}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
+    return `<tr><td class="nw"><button class="tog" data-k="${esc(s.k)}" aria-expanded="${o}"><span>${o?'▾':'▸'}</span>${esc(s.f)}</button></td><td class="nw">${esc(TYPE_NAME[s.wt]||s.wt)}</td><td>${esc(short(s.repo))}</td><td>${pill(s.last)}</td><td>${esc(s.verdict)}</td><td class="n">${s.rs.length}</td><td class="n">${s.cl}</td><td class="n">${s.ac?s.ac[0]+' of '+(s.ac[0]+s.ac[1]+s.ac[2]):''}</td><td class="n">${s.lb}</td><td class="n nw" title="All runs added up">${dur(s.rs.reduce((a,r)=>a+(r.dur||0),0))}</td><td class="n">${usd(s.usd)}</td><td class="nw">${esc(s.last.d)}</td></tr>`+
+    (o?`<tr class="runs"><td colspan="12"><table><tr><th>Run on (US Eastern)</th><th>Status</th><th>By</th><th>Stopped at</th><th>Reason</th><th>Phases executed</th><th class="n">Est. cost (USD)</th><th class="n">Time taken</th></tr>${rows.map(r=>`<tr><td class="nw">${esc(r.tt)}</td><td>${pill(r)}${r.resumed?' <span title="resumed run">↻</span>':''}</td><td>${esc(r.actor)}</td><td>${r.st!=='done'?esc(gateName(gateOf(r))):''}</td><td>${r.st!=='done'?esc(r.detail):''}</td><td>${esc(r.ph.join(', '))}</td><td class="n">${usd(r.usd)}${r.ok===false?' *':''}</td><td class="n nw">${dur(r.dur)}</td></tr>`).join('')}</table></td></tr>`:'');
   }).join(''):'<tr><td class="empty">No stories in this selection.</td></tr>';
 
   const bad=runs.filter(r=>r.ok===false).length, nototal=runs.filter(r=>r.ok===null).length;
@@ -626,7 +626,7 @@ function render(){
     'All dates and times are US Eastern (EST, or EDT in summer). The month filter uses Eastern dates.',
     'An item is one story (feature id) in one repository for one type of work, judged by its latest run: completed when that run finished. A bug that was analysed and then fixed appears twice, once as Bug analysis and once as Build story.',
     'Story cost is the sum of its runs. A story is completed when its latest run finished with status done; the AC verdict is shown separately. ↻ marks a resumed run.',
-    'Wall clock is the whole workflow run and is longer than the sum of phase times.',
+    'Time taken is the whole workflow run, start to finish, so it is longer than the sum of phase times. A story\'s time taken adds up all its runs.',
     'Figures describe pilot runs and are observations, not benchmarks.',
     'Data: '+META.files+' run files read (schema version '+META.schemas.join(', ')+'), '+META.skipped+' other JSON files skipped'+(META.unreadable.length?', '+META.unreadable.length+' unreadable: '+META.unreadable.join('; '):'')+'.'
   ];
