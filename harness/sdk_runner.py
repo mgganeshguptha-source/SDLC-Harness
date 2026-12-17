@@ -1250,6 +1250,18 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     shell is disallowed, so it writes the file directly without attempting mkdir.
     """
     story = run.story
+    # BUILD run from an approved multi-repo analysis: the model gets only this
+    # repo's part (analysis_slice.py). The harness's checks keep the full text.
+    if (getattr(run, "mode", None) or "build") == "build" and \
+            (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+        try:
+            import analysis_slice as _SL
+            from release_scope import this_repository as _this_sl
+            story, _sl_stats = _SL.for_repo(story or "", _this_sl(Path(repo_root)))
+            print(f"  [analysis-slice] {phase.id}: {_SL.summary_line(_sl_stats)}")
+        except Exception as _e:
+            story = run.story
+            print(f"  [analysis-slice] full document (slicing failed: {_e})")
     rr = str(repo_root).replace("\\", "/").rstrip("/")
     # In a multi-module repo the hand-written code lives under <app-module>/src/...,
     # not repo-root/src/... Tell the agent the ACTUAL module-relative paths so its
@@ -1739,7 +1751,11 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"as blockers, and do not change this repo to stand in for them. If "
             f"this repo's part cannot work until another repo's part is merged, "
             f"say so in the plan. Its 'Build order' block is for the developer; "
-            f"ignore it when planning.\n"
+            f"ignore it when planning. When the story above starts with this "
+            f"repository's name and 'part of the approved analysis', the harness has "
+            f"already removed the other repositories' rows, implementation and "
+            f"acceptance criteria: work from it, and do not open the full document "
+            f"in the story folder to look for them.\n"
         )
 
     _repo_instr = f"{rr}/.github/copilot-instructions.md"
