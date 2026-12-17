@@ -1160,14 +1160,29 @@ def _run_changes_block(repo_root: Path, run) -> str:
         return ""
 
 
+def _analysis_skill_lists(repo_root: Path, kind: str) -> tuple:
+    """(skills for this analysis kind, skills for the other kind), from
+    .harness/config.yaml with the engine's fallback (config.analysis_skills).
+    Never raises: an unreadable config gives the engine defaults."""
+    from config import HarnessConfig, ANALYSIS_SKILL_DEFAULTS
+    other = "bug" if kind == "story" else "story"
+    try:
+        cfg = HarnessConfig.load(Path(repo_root) / ".harness")
+        return list(cfg.analysis_skills(kind)), list(cfg.analysis_skills(other))
+    except Exception:
+        return (list(ANALYSIS_SKILL_DEFAULTS["story" if kind == "story" else "bug"]),
+                list(ANALYSIS_SKILL_DEFAULTS[other]))
+
+
 def _story_analysis_prompt(story, analysis_file, src_main, src_test, followup,
-                           release_scope_block, reference_block) -> str:
+                           release_scope_block, reference_block,
+                           skill: str = "analyze-story") -> str:
     """bug_analysis task prompt for a STORY analysis (analysis.KIND_STORY): one
     feature story -> which repos it changes, in what order, and each repo's
     share — the build story of every repo it touches."""
     return (
         f"You are running in NON-INTERACTIVE / CI mode. Do NOT ask any questions "
-        f"and do NOT wait for input. Use the analyze-story skill in CI mode.\n"
+        f"and do NOT wait for input. Use the {skill} skill in CI mode.\n"
         f"THIS IS AN ANALYSIS-ONLY RUN FOR A FEATURE STORY. Work out which "
         f"repositories the story must change, what each one changes, in what order "
         f"they must be built, and the acceptance criteria of each. You MUST NOT "
@@ -1783,7 +1798,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     base = {
         "bug_analysis": (
             f"You are running in NON-INTERACTIVE / CI mode. Do NOT ask any questions "
-            f"and do NOT wait for input. Use the analyze-bug skill in CI mode.\n"
+            f"and do NOT wait for input. Use the {_analysis_skill_lists(repo_root, 'bug')[0][0]} "
+            f"skill in CI mode.\n"
             f"THIS IS AN ANALYSIS-ONLY RUN FOR A BUG REPORT. Find the root cause and "
             f"work out what a fix would affect. You MUST NOT create or edit any "
             f"source, test, build or configuration file: the fix is made by a "
@@ -2118,7 +2134,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
                 story=story, analysis_file=analysis_file, src_main=src_main,
                 src_test=src_test, followup=_analysis_followup,
                 release_scope_block=_release_scope_block,
-                reference_block=_reference_block)
+                reference_block=_reference_block,
+                skill=_analysis_skill_lists(repo_root, "story")[0][0])
     base = base[phase.id]
 
     # unit_tests: none (unit_tests_none.py): the repo has no unit-test set-up;
@@ -2384,27 +2401,34 @@ class SdkAgentRunner:
         _skip = ("pr-description",) if (_ut_mode and phase.id == "raise_pr") else ()
         _add = ()
         if phase.id == "bug_analysis":
-            # mode bug-analysis -> analyze-bug; story-analysis -> analyze-story.
-            # Never both: they use different templates.
+            # mode bug-analysis -> phase_skills.bug_analysis; story-analysis ->
+            # phase_skills.story_analysis; empty or absent -> the engine's
+            # analyze-bug / analyze-story. The other kind's skills never load:
+            # they use different templates.
             import analysis as _ANsk
             _k = _ANsk.run_kind(run)
-            _skip = _skip + tuple(n for k, n in _ANsk.SKILL_FOR_KIND.items() if k != _k)
-            _add = (_ANsk.SKILL_FOR_KIND[_k],)
-            self.log(f"  [analysis] kind: {_k} (skill {_ANsk.SKILL_FOR_KIND[_k]})")
+            _mine, _theirs = _analysis_skill_lists(repo_root, _k)
+            _skip = _skip + tuple(n for n in _theirs if n not in _mine)
+            _add = tuple(_mine)
+            self.log(f"  [analysis] kind: {_k} (skills {', '.join(_mine)})")
         capability, cap_manifest = _load_capability_layer(repo_root, phase,
                                                           skip_skills=_skip,
                                                           add_skills=_add)
-        # A story analysis needs the toolkit's analyze-story skill and template;
-        # a toolkit copy that predates it would leave the model without either.
-        if _add and _add[0] == "analyze-story" and not any(
-                (e or {}).get("skill") == "analyze-story"
-                for e in (cap_manifest or {}).get("skills", [])):
-            msg = ("ANALYSIS: this is a story analysis (mode: story-analysis) but the "
-                   "toolkit has no analyze-story skill. Update the toolkit the run "
-                   "loads (toolkit_ref) to a version with skills/analyze-story.")
-            self.log("  ! " + msg)
-            run.halt_detail = msg[:300]
-            return AgentResult(errored=True, error_msg=msg)
+        # Every skill the analysis kind needs must be in the toolkit: without
+        # it the model has neither the method nor the template.
+        if phase.id == "bug_analysis":
+            _loaded = {(e or {}).get("skill") for e in (cap_manifest or {}).get("skills", [])}
+            _missing = [n for n in _add if n not in _loaded]
+            if _missing:
+                _key = "story_analysis" if _k == "story" else "bug_analysis"
+                msg = (f"ANALYSIS: this {_k} analysis needs skill(s) "
+                       f"{', '.join(_missing)} (phase_skills.{_key}, or the engine "
+                       f"default) but the toolkit has none by that name. Update the "
+                       f"toolkit the run loads (toolkit_ref), or fix "
+                       f"phase_skills.{_key} in .harness/config.yaml.")
+                self.log("  ! " + msg)
+                run.halt_detail = msg[:300]
+                return AgentResult(errored=True, error_msg=msg)
         task = _phase_instruction(phase, run, repo_root,
                                   review_dossier=review_dossier,
                                   unittest_dossier=unittest_dossier)
@@ -2804,7 +2828,11 @@ class SdkAgentRunner:
                     try:
                         from config import HarnessConfig as _HC2
                         _cfg2 = _HC2.load(repo_root / ".harness")
-                        _configured = list(_cfg2.skills_for_phase(phase.id)) if _cfg2 else []
+                        if phase.id == "bug_analysis" and _cfg2:
+                            import analysis as _ANcf
+                            _configured = list(_cfg2.analysis_skills(_ANcf.run_kind(run)))
+                        else:
+                            _configured = list(_cfg2.skills_for_phase(phase.id)) if _cfg2 else []
                     except Exception:
                         _configured = []
                     self.log(f"  [skills] phase '{phase.id}': "

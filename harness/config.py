@@ -199,7 +199,15 @@ SKILL_ALIASES = {
 }
 
 # Phases added after repos began overriding phase_skills; see skills_for_phase.
-_PHASES_ADDED_LATER = frozenset({"repo_instructions", "bug_analysis", "unit_test_review"})
+_PHASES_ADDED_LATER = frozenset({"repo_instructions", "bug_analysis", "story_analysis",
+                                 "unit_test_review"})
+
+# Analysis mode's skills when config.yaml names none for the kind: the
+# phase_skills key "bug_analysis" (mode bug-analysis / analysis) or
+# "story_analysis" (mode story-analysis). Both kinds run the bug_analysis
+# phase; story_analysis is a phase_skills key only, not a phase.
+ANALYSIS_SKILL_KEYS = {"bug": "bug_analysis", "story": "story_analysis"}
+ANALYSIS_SKILL_DEFAULTS = {"bug": ["analyze-bug"], "story": ["analyze-story"]}
 
 # Analysis mode's phase. It reads the bug's evidence (stack trace, logs,
 # screenshots), which arrives as story attachments, so it always receives them
@@ -461,8 +469,11 @@ class HarnessConfig:
                               "build-copilot-instructions-angular-frontend",
                               "build-copilot-instructions-mobile-frontend"],
         "context":      ["build-context", "analyze-service"],
-        # Analysis mode (bug-fix analysis): root cause + impact document.
+        # Analysis mode. Both kinds run the bug_analysis phase; the mode picks
+        # the list: bug-analysis (or analysis) -> bug_analysis,
+        # story-analysis -> story_analysis. See analysis_skills().
         "bug_analysis": ["analyze-bug"],
+        "story_analysis": ["analyze-story"],
         "prompt_steps": ["build-prompt-steps"],
         # analyze-service is deliberately NOT loaded here. It recursively traces
         # downstream API calls — far heavier than a design phase needs, and in run
@@ -1236,6 +1247,16 @@ class HarnessConfig:
             if not tags or allowed.intersection(tags):
                 out.append(name)
         return out
+
+    def analysis_skills(self, kind: str) -> list:
+        """Skills for an analysis run of this kind ('bug' or 'story'):
+        phase_skills['bug_analysis'] / phase_skills['story_analysis'] as
+        configured (a repo override without the key gets the engine default),
+        else — when the configured list is empty — the engine's built-in
+        skill (analyze-bug / analyze-story)."""
+        k = "story" if (kind or "").strip().lower() == "story" else "bug"
+        names = self.skills_for_phase(ANALYSIS_SKILL_KEYS[k])
+        return names or list(ANALYSIS_SKILL_DEFAULTS[k])
 
     def reference_repo_limit(self, mode: str | None) -> int:
         """Most reference repos one run may clone: analysis runs follow a bug
