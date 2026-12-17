@@ -193,3 +193,151 @@ def test_stale_report_is_not_read_as_today():
     _prepare(run, root)
     assert run.coverage_start["measured"] is False
     assert not stale.exists()
+
+
+# ------------------------------------- changed_lines + multi-module (OP014-39827)
+# The story's class is in the SECOND module; the first module's report (found
+# first) does not have it. 3 of 20 instrumented lines changed.
+SVC = "app/b-service/src/main/java/com/x/api/ApiEndpointImpl.java"
+_REP = "build/reports/jacoco/test/jacocoTestReport"
+
+
+def _xml(pkg, name, lines):
+    body = "".join(f"<line nr='{n}' mi='{0 if hit else 3}' ci='{3 if hit else 0}' mb='0' cb='0'/>"
+                   for n, hit in lines)
+    return (f"<?xml version='1.0' encoding='UTF-8'?><!DOCTYPE report PUBLIC "
+            f"'-//JACOCO//DTD Report 1.1//EN' 'report.dtd'><report name='r'>"
+            f"<package name='{pkg}'><sourcefile name='{name}'>{body}</sourcefile>"
+            f"</package></report>")
+
+
+def _multi(monkeypatch, scope="changed_lines", covered=(5,), xml=True) -> Path:
+    root = Path(tempfile.mkdtemp())
+    src = root / SVC
+    src.parent.mkdir(parents=True)
+    text = [f"line{i};" for i in range(1, 31)]
+    src.write_text("\n".join(text) + "\n", encoding="utf-8")
+    (root / ".gitignore").write_text("build/\n.harness/\nout/\n")
+
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *a],
+                       cwd=root, check=True, capture_output=True)
+    git("init", "-q", "-b", "base")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/base", "HEAD")
+    for n in (10, 11, 20):
+        text[n - 1] = "CHANGED;"
+    src.write_text("\n".join(text) + "\n", encoding="utf-8")
+    monkeypatch.setenv("HARNESS_BASE_BRANCH", "base")
+    # What the coverage command "produces": copied from out/ into each module.
+    out = root / "out"
+    out.mkdir()
+    svc = [(n, n in covered) for n in range(5, 25)]
+    (out / "a.csv").write_text(f"{_HEADER}\ng,com.x.common,Common,0,0,0,0,0,9,0,0,0,0\n")
+    (out / "b.csv").write_text(
+        f"{_HEADER}\ng,com.x.api,ApiEndpointImpl,0,0,0,0,"
+        f"{sum(not h for _, h in svc)},{sum(h for _, h in svc)},0,0,0,0\n")
+    (out / "a.xml").write_text(_xml("com/x/common", "Common.java", [(1, True)]))
+    (out / "b.xml").write_text(_xml("com/x/api", "ApiEndpointImpl.java", svc))
+    cmd = " && ".join(
+        f"mkdir -p app/{m}/build/reports/jacoco/test && cp out/{k}.csv app/{m}/{_REP}.csv"
+        + (f" && cp out/{k}.xml app/{m}/{_REP}.xml" if xml else "")
+        for k, m in (("a", "a-common"), ("b", "b-service")))
+    (root / ".harness").mkdir()
+    (root / ".harness/config.yaml").write_text(
+        f"min_coverage: 0.90\ncoverage_metric: LINE\ncoverage_scope: {scope}\n"
+        f"coverage_csv: {_REP}.csv\ntest_command: 'true'\ntest_filter: ''\n"
+        f"pre_validation_command: ''\ncoverage_command: \"{cmd}\"\n", encoding="utf-8")
+    return root
+
+
+def _gate(root):
+    from validation import run_validation
+    return run_validation(root, root / ".harness", log=lambda *_: None, changed_files=[SVC])
+
+
+def test_changed_lines_measured_from_the_module_that_has_the_class(monkeypatch):
+    root = _multi(monkeypatch, covered=(5, 10))
+    run = _run_state(changed_main_files=[SVC])
+    _, log = _prepare(run, root)
+    cs = run.coverage_start
+    assert cs["measured"] and cs["basis"] == "changed_lines"
+    assert (cs["covered"], cs["missed"]) == (1, 2)         # lines 10 / 11, 20 - not all 20
+    assert "changed-lines LINE coverage now 33.3%" in log
+    vr = _gate(root)                                       # the gate says the same
+    assert (vr.coverage_covered, vr.coverage_missed) == (1, 2)
+
+
+def test_changed_lines_prompt_names_the_lines_and_not_the_module(monkeypatch):
+    root = _multi(monkeypatch)
+    run = _run_state(changed_main_files=[SVC])
+    _prepare(run, root)
+    text = CS.prompt_block(run)
+    assert "ONLY the production lines this story added or changed" in text
+    assert f"{SVC}: 10-11, 20" in text
+    assert "Do NOT write tests for methods or classes the story did not change" in text
+    for wrong in ("whole module", "WHOLE of each", "every public method", "rest of each class"):
+        assert wrong not in text
+    run.coverage_attempts = 1                              # a loopback says the same
+    text = CS.prompt_block(run)
+    assert "ONLY the production lines" in text and "every public method" not in text
+
+
+def test_changed_lines_without_xml_says_whole_class_like_the_gate(monkeypatch):
+    root = _multi(monkeypatch, xml=False)
+    run = _run_state(changed_main_files=[SVC])
+    _, log = _prepare(run, root)
+    assert run.coverage_start["basis"] == "changed" and "not measurable" in log
+    assert run.coverage_start["pct"] == _gate(root).coverage_pct == 5.0
+    assert "WHOLE of each production class" in CS.prompt_block(run)
+
+
+def test_changed_scope_reads_every_module(monkeypatch):
+    root = _multi(monkeypatch, scope="changed")
+    run = _run_state(changed_main_files=[SVC])
+    _prepare(run, root)
+    assert run.coverage_start["pct"] == _gate(root).coverage_pct == 5.0
+    assert run.coverage_start["per_file"][SVC] == 5.0
+
+
+def test_failed_command_with_changed_lines_still_names_only_the_changed_lines(monkeypatch):
+    root = _multi(monkeypatch)
+    cfg = root / ".harness/config.yaml"
+    good = cfg.read_text()
+    cfg.write_text(good.split("coverage_command:")[0] + 'coverage_command: "exit 127"\n')
+    for m in ("a-common", "b-service"):                    # reports of an earlier build
+        d = root / f"app/{m}/build/reports/jacoco/test"
+        d.mkdir(parents=True)
+        (d / "jacocoTestReport.csv").write_text((root / "out/b.csv").read_text())
+        (d / "jacocoTestReport.xml").write_text((root / "out/b.xml").read_text())
+    run = _run_state(changed_main_files=[SVC])
+    _prepare(run, root)
+    assert run.coverage_start["measured"] is False         # no module's old report is read
+    text = CS.prompt_block(run)
+    assert "could not be measured" in text and "ONLY the production lines" in text
+    # the command is fixed on the base branch, nothing else changed: measure again
+    cfg.write_text(good)
+    changed, _ = _prepare(run, root)
+    assert changed and run.coverage_start["measured"] is True
+
+
+def test_global_scope_text_unchanged():
+    root = _repo()
+    p = root / ".harness/config.yaml"
+    p.write_text(p.read_text().replace("coverage_scope: changed", "coverage_scope: global"))
+    run = _run_state()
+    _prepare(run, root)
+    assert run.coverage_start["basis"] == "global"
+    assert "the whole module" in CS.prompt_block(run)
+
+
+def test_prompt_from_an_older_run_state_without_basis():
+    run = _run_state(coverage_start={"target": 90.0, "scope": "changed_lines",
+                                     "measured": False, "note": "x", "files": [CHANGED]})
+    assert "ONLY the production lines" in CS.prompt_block(run)
+
+
+def test_line_ranges():
+    assert CS._line_ranges({50, 51, 52, 60}) == "50-52, 60"
+    assert CS._line_ranges(set()) == "" and CS._line_ranges(None) == ""
