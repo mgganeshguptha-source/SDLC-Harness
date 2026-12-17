@@ -98,7 +98,7 @@ LABELS = {
     UNIT_TEST_REVIEW: "Unit test review requested changes",
     COVERAGE: "Coverage below the required bar",
     TEST_BUILD: "Tests failed to build or pass",
-    AC_CONFORMANCE: "Acceptance criteria not met",
+    AC_CONFORMANCE: "Acceptance criteria not met, or not checked",
     ARTIFACT_MISSING: "Phase produced no artifact",
     ITERATION_CAP: "Phase exhausted its turn budget",
     PHASE_RUN_CAP: "Phase re-entered too many times",

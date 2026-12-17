@@ -115,7 +115,21 @@ STAMP_END = "<!-- harness:analysed-source:end -->"
 _STAMP_RE = re.compile(re.escape(STAMP_BEGIN) + r".*?" + re.escape(STAMP_END) + r"\n*",
                        re.DOTALL)
 
-DOC_SUFFIX = "-analysis.md"
+DOC_SUFFIX = "-analysis.md"        # the name publish() writes; never how a document is recognised
+
+
+def is_published(text: str | None) -> bool:
+    """True when `text` is an analysis document this harness published. Decided by
+    the stamp the harness writes into it, never by the file's name: a developer may
+    rename <id>-analysis.md to <id>.md, and the build run then skipped every check
+    that belongs to an approved analysis (OP014-39827, 2026-12-17)."""
+    return STAMP_BEGIN in (text or "")
+
+
+def is_analysis_build(run) -> bool:
+    """A BUILD run whose story is a published analysis."""
+    return ((getattr(run, "mode", None) or "build") == "build"
+            and is_published(getattr(run, "story", None)))
 
 # The bug report's lines the build run needs in its story, copied by the harness.
 LINES_BEGIN = "<!-- harness:story-lines:begin -->"

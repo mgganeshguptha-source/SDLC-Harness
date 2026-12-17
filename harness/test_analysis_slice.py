@@ -5,6 +5,7 @@ the full document.
 
 Run:  python -m pytest test_analysis_slice.py -v
 """
+import re
 from pathlib import Path
 
 import pytest
@@ -122,13 +123,26 @@ def test_build_prompt_carries_the_slice(tmp_path, monkeypatch):
     assert run.story == DOC                                     # state untouched
 
 
-def test_plain_build_story_is_not_sliced(tmp_path, monkeypatch):
+def test_analysis_is_recognised_by_its_stamp_not_its_name(tmp_path, monkeypatch):
+    """OP014-39827: <id>-analysis.md renamed to <id>.md lost every analysis check."""
     import sdk_runner
     from phases import phase_by_id
     monkeypatch.setattr(RS, "this_repository", lambda root: FE)
     (tmp_path / ".harness").mkdir()
-    run = RunState(feature_id="OP014-38525", story=DOC, current_phase="context",
-                   mode="build")
+    run = RunState(feature_id="OP014-38525", story=DOC, current_phase="context", mode="build")
     run.story_path = "stories/OP014-38525/OP014-38525.md"
+    text = sdk_runner._phase_instruction(phase_by_id("context"), run, tmp_path)
+    assert "AC-1 [repo: dx_mpa]" not in text and "APPROVED ANALYSIS" in text
+
+
+def test_plain_build_story_is_not_sliced(tmp_path, monkeypatch):
+    plain = re.sub(r"<!-- harness:analysed-source:begin -->.*?end -->\n", "", DOC, flags=re.S)
+    import sdk_runner
+    from phases import phase_by_id
+    monkeypatch.setattr(RS, "this_repository", lambda root: FE)
+    (tmp_path / ".harness").mkdir()
+    run = RunState(feature_id="OP014-38525", story=plain, current_phase="context",
+                   mode="build")
+    run.story_path = "stories/OP014-38525/OP014-38525-analysis.md"
     text = sdk_runner._phase_instruction(phase_by_id("context"), run, tmp_path)
     assert "AC-1 [repo: dx_mpa]" in text

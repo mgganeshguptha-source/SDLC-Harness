@@ -436,7 +436,8 @@ class StateMachine:
         # reached coding).
         _uncounted = int(run.iterations.pop(f"__uncounted__:{phase.id}", 0) or 0)
         if _uncounted and _cfg_cap and _cfg_cap > 0:
-            self.log(f"  [harness] compile-fix run of '{phase.id}' — not counted against "
+            _why_unc = "compile-fix run" if phase.id == "coding" else "repeat pass"
+            self.log(f"  [harness] {_why_unc} of '{phase.id}' — not counted against "
                      f"max_phase_runs ({int(run.iterations.get(f'__runs__:{phase.id}', 0))}"
                      f"/{_cfg_cap} used)")
         if _cfg_cap and _cfg_cap > 0 and not _uncounted:
@@ -712,6 +713,15 @@ class StateMachine:
         else:
             code = self.executor.run_phase(phase, run)
         self.log(f"--> exit {int(code)} ({label(code)})")
+        # A validation re-check that wrote no file is "still no verdict", not a
+        # failed phase: the first pass is kept, and its verdicts stand.
+        if (phase.id == "validation" and code == ExitCode.ARTIFACT_MISSING
+                and getattr(run, "ac_recheck", None)):
+            from ac_validation import FIRST_PASS as _FP
+            if (self.harness_dir / _FP).is_file():
+                self.log("  [harness] the re-check wrote no validation.md — the first "
+                         "pass's verdicts are kept")
+                code = ExitCode.OK
 
         # ---- ALREADY-FAILING TEST GUARD (failing_tests.py) ----
         # Unit-test mode: an edit to an already-failing test that is not an
@@ -1347,7 +1357,16 @@ class StateMachine:
                         pass
                     run.status = "needs_input"
                     run.halt_gate = HG.CLARIFICATION
+                    run.halt_detail = f"{len(cr.items)} open question(s) in the context file"
                     run.save(self.harness_dir)
+                    return run
+
+                # --- every story criterion must still be there ---
+                # From here on the context file is the ONLY list of criteria
+                # (ac_validation.prompt_block), so one dropped here would never be
+                # built or checked. Found now it costs one context pass; found later
+                # it costs the run.
+                if self._story_criteria_gate(run, phase):
                     return run
 
                 # --- wrong repository: halts in EVERY blocker_gate mode (#20) ---
@@ -1434,6 +1453,7 @@ class StateMachine:
                                  "set blocker_gate: advisory in .harness/config.yaml.")
                         run.status = "needs_input"
                         run.halt_gate = HG.FEASIBILITY
+                        run.halt_detail = str(cr.blockers[0])[:200]
                         run.save(self.harness_dir)
                         return run
 
@@ -1471,9 +1491,20 @@ class StateMachine:
                     self.log("  [harness] AC conformance gate: OFF (ac_gate: off) "
                              "— criteria were not checked")
                 else:
-                    from ac_validation import scan_validation as _scan_ac
-                    vr = _scan_ac(self.repo_root, self.harness_dir,
-                                  _cfgv.context_output_dir)
+                    import ac_validation as _ACG
+                    _asked = list(getattr(run, "ac_recheck", None) or [])
+                    if _asked:
+                        # This pass ruled only on the criteria the first one
+                        # missed: put the two together before judging.
+                        _got = _ACG.merge_recheck(self.harness_dir, _asked)
+                        run.ac_recheck = []
+                        self.log(f"  [harness] re-check: verdict for {len(_got)} of "
+                                 f"{len(_asked)} criteria"
+                                 + (f" ({', '.join(_got)})" if _got else ""))
+                    vr = _ACG.scan_validation(self.repo_root, self.harness_dir,
+                                              _cfgv.context_output_dir)
+                    if _asked:
+                        _ACG.restate_verdict(self.harness_dir, vr)
                     if _amode != "blocking":
                         self.log("  [harness] AC conformance gate is ADVISORY — "
                                  "unmet criteria will NOT halt this run")
@@ -1496,7 +1527,43 @@ class StateMachine:
                     # as a reviewer checklist - never to a production-code rewrite.
                     _uh = getattr(_cfgv, "unverifiable_handling", "test_then_checklist")
                     _loop_unver = bool(vr.unverifiable) and _uh == "loopback"
-                    _blocking = bool(vr.not_met) or bool(vr.unvalidated) or _loop_unver
+                    # NO VERDICT means nobody checked the criterion. It says nothing
+                    # about the code, so it never goes to coding, which cannot write
+                    # a verdict (OP014-39827: two loops, 58% of the run's cost, the
+                    # same five still missing). Validation alone runs once more, for
+                    # the missing ones only, BEFORE any NOT_MET goes to coding, so
+                    # coding gets one complete list.
+                    if _amode == "blocking" and vr.nothing_checked:
+                        _m = (f"validation gave no verdict on any of the {vr.declared} "
+                              f"acceptance criteria")
+                        self.log(f"  ! AC_NOT_CHECKED — {_m}. Validation itself did not "
+                                 "work, so nothing is known about the code; it is not sent "
+                                 "to coding. Check the validation phase's log above and "
+                                 ".harness/validation.md, then re-run with resume=true.")
+                        run.status = "needs_input"
+                        run.halt_gate = HG.AC_CONFORMANCE
+                        run.halt_detail = _m
+                        run.save(self.harness_dir)
+                        return run
+                    if vr.unvalidated and _amode == "blocking":
+                        if (int(getattr(run, "ac_recheck_attempts", 0) or 0) < 1
+                                and _ACG.keep_first_pass(self.harness_dir)):
+                            run.ac_recheck_attempts = 1
+                            run.ac_recheck = list(vr.unvalidated)
+                            self.log(f"  ! NO VERDICT on {', '.join(vr.unvalidated)} — running "
+                                     "validation once more for these only; the code is not "
+                                     "sent back")
+                            run.iterations[phase.id] = 0
+                            run.iterations[f"__uncounted__:{phase.id}"] = 1
+                            run.current_phase = phase.id
+                            run.status = "running"
+                            run.save(self.harness_dir)
+                            return run
+                    if vr.unvalidated:
+                        self.log(f"  [harness] {', '.join(vr.unvalidated)}: not checked by the "
+                                 "harness — listed in the PR as unticked reviewer checks, "
+                                 "never counted as met")
+                    _blocking = bool(vr.not_met) or _loop_unver
 
                     if _blocking and _amode == "blocking":
                         run.ac_attempts = getattr(run, "ac_attempts", 0) + 1
@@ -1504,11 +1571,19 @@ class StateMachine:
                         if _loop and run.ac_attempts <= _cfgv.max_ac_retries:
                             self.log(f"  ! AC_NOT_MET — looping back to '{_loop}' "
                                      f"(attempt {run.ac_attempts}/{_cfgv.max_ac_retries})")
+                            # A new round after the fix may re-check once again.
+                            run.ac_recheck_attempts = 0
+
+                            def _nm(a):
+                                d = vr.details.get(a, {})
+                                return (f"- {a}: acceptance criterion NOT MET"
+                                        + (f"\n  Criterion: {d['criterion']}" if d.get("criterion") else "")
+                                        + (f"\n  Gap: {d['gap']}" if d.get("gap") else "")
+                                        + (f"\n  Where: {d['where']}" if d.get("where") else ""))
                             _detail = "\n".join(
-                                [f"- {a}: acceptance criterion NOT MET" for a in vr.not_met] +
+                                [_nm(a) for a in vr.not_met] +
                                 ([f"- {a}: could not be verified" for a in vr.unverifiable]
-                                 if _loop_unver else []) +
-                                [f"- {a}: no verdict was produced" for a in vr.unvalidated])
+                                 if _loop_unver else []))
                             run.last_feedback = (
                                 "AC CONFORMANCE FAILED. The code does not satisfy every "
                                 "acceptance criterion in context.md. Fix the production "
@@ -1528,6 +1603,10 @@ class StateMachine:
                                  "See .harness/validation.md.")
                         run.status = "needs_input"
                         run.halt_gate = HG.AC_CONFORMANCE
+                        run.halt_detail = (", ".join(vr.not_met + (vr.unverifiable if _loop_unver
+                                                                   else []))
+                                           + f" not met after {_cfgv.max_ac_retries} attempt(s) "
+                                           "to fix the code")[:200]
                         run.save(self.harness_dir)
                         return run
 
@@ -1539,6 +1618,7 @@ class StateMachine:
                         if (_uh == "test_then_checklist" and vr.unverifiable_test
                                 and _ut_on and _done < _cap):
                             run.ac_test_attempts = _done + 1
+                            run.ac_recheck_attempts = 0
                             self.log(f"  ! AC_UNVERIFIABLE — looping back to '{_ut}' to add "
                                      f"tests (attempt {run.ac_test_attempts}/{_cap}); "
                                      "production code is not sent back")
@@ -2477,9 +2557,8 @@ class StateMachine:
             # A build from an approved analysis that spans several repos: use
             # this repo's own row (analysis.contract_for). No row for this
             # repo: the fix-location check before context stops the run.
-            _sp = (getattr(run, "story_path", None) or "").lower()
-            if (getattr(run, "mode", None) or "build") == "build" and _sp.endswith("-analysis.md"):
-                import analysis as _ANd
+            import analysis as _ANd
+            if _ANd.is_analysis_build(run):
                 import release_scope as _RSd
                 _own = _ANd.contract_for(run.story or "", _RSd.this_repository(self.repo_root))
                 if _own == "":
@@ -2557,11 +2636,17 @@ class StateMachine:
             try:
                 from config import HarnessConfig as _HCrsb
                 rel, dec = RS.approved_doc_decisions(
-                    self.repo_root, _HCrsb.load(self.harness_dir), run.feature_id)
+                    self.repo_root, _HCrsb.load(self.harness_dir), run.feature_id, run)
             except Exception:
                 rel, dec = None, {}
             import analysis as _ANb
-            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX) \
+                    and not _ANb.is_published(run.story):
+                self.log(f"  ! {run.story_path} is named like an analysis but has no "
+                         "harness stamp ('Analysed source' block) — built as an ordinary "
+                         "story: no release-scope or fix-location check. If it is an "
+                         "approved analysis, copy the published file unedited.")
+            if _ANb.is_analysis_build(run):
                 _bp = _ANb.content_problems(run.story or "", for_build=True)
                 if _bp:
                     self.log(f"  ! STORY — the approved analysis "
@@ -2576,7 +2661,7 @@ class StateMachine:
                     return True
             # The analysis may put the fix in another repo. This build run can
             # change only its own repo, so it stops and says where to run.
-            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+            if _ANb.is_analysis_build(run):
                 _where = RS.fix_repos(run.story or "")
                 _me = RS.this_repository(self.repo_root)
                 if _where and _me and RS.short(_me) not in [RS.short(w) for w in _where]:
@@ -2610,7 +2695,7 @@ class StateMachine:
             # Record this repo's share of the analysis and the release's files,
             # so the PR body can flag files the build adds outside both. Never
             # stops the run.
-            if (getattr(run, "story_path", None) or "").lower().endswith(_ANb.DOC_SUFFIX):
+            if _ANb.is_analysis_build(run):
                 try:
                     bs = RS.build_scope(self.repo_root, run.story or "")
                 except Exception as e:
@@ -2650,6 +2735,66 @@ class StateMachine:
                          f"{', '.join(scope['other_repos'])}")
         return False
 
+    def _story_criteria_gate(self, run: RunState, phase) -> bool:
+        """After context (build mode): every numbered criterion of the story is in
+        the context file, as itself or split (AC-3 -> AC-3.1, AC-3.2). Missing:
+        context runs once more with the list, then the run stops for a person.
+        True = the run was sent back or stopped here (and saved)."""
+        if phase.id != "context" or (getattr(run, "mode", None) or "build") != "build":
+            return False
+        try:
+            import ac_validation as _ACS
+            from config import HarnessConfig as _HCs
+            cfg = _HCs.load(self.harness_dir)
+            if (getattr(cfg, "ac_gate", "blocking") or "blocking").strip().lower() == "off":
+                return False
+            d = cfg.context_output_dir
+            missing = _ACS.missing_story_acs(run.story or "", self.repo_root, d)
+            lost = {} if missing else _ACS.story_values_not_carried(
+                run.story or "", self.repo_root, d)
+            _file, acs = _ACS.context_criteria(self.repo_root, d)
+            n_story = len(_ACS.story_criteria(run.story or "",
+                                              _ACS.current_repo_name(self.repo_root)))
+        except Exception as e:
+            self.log(f"  [harness] story criteria check skipped ({type(e).__name__}: {e})")
+            return False
+        if not missing:
+            run.iterations.pop("__story_acs__", None)
+            if n_story:
+                self.log(f"  [harness] criteria: the story's {n_story} are all in the context "
+                         f"file ({len(acs)} there); from here on only that list is used")
+            for a, vals in lost.items():
+                self.log(f"  [harness] note: story {a} names {', '.join(vals)}, which no "
+                         f"criterion in the context file mentions — check it was not dropped")
+            return False
+        ids = ", ".join(a for a, _t in missing)
+        listed = "\n".join(f"- {a}: {t}" for a, t in missing)
+        if int(run.iterations.get("__story_acs__", 0) or 0) < 1:
+            self.log(f"  ! STORY CRITERIA MISSING from the context file: {ids} — running "
+                     "context once more")
+            run.iterations["__story_acs__"] = 1
+            run.iterations[phase.id] = 0
+            run.iterations[f"__uncounted__:{phase.id}"] = 1
+            run.approvals[phase.id] = "rejected"
+            run.last_feedback = (
+                "Your context file dropped acceptance criteria the story has. Write a new, "
+                "complete context file that keeps everything the previous one got right and "
+                "carries these as well, under the story's own numbers (split one only as "
+                "AC-3.1, AC-3.2):\n" + listed)
+            run.current_phase = phase.id
+            run.status = "running"
+            run.save(self.harness_dir)
+            return True
+        self.log(f"  ! STORY CRITERIA STILL MISSING from the context file: {ids}. Stopping "
+                 f"before any code is written:\n{listed}\n    Check that each is clear and "
+                 "still wanted in the story (remove it there if not), then re-run with "
+                 "resume=true.")
+        run.status = "needs_input"
+        run.halt_gate = HG.AC_CONFORMANCE
+        run.halt_detail = f"story criteria missing from the context file: {ids}"[:200]
+        run.save(self.harness_dir)
+        return True
+
     def _release_scope_build_gate(self, run: RunState) -> bool:
         """After coding in a build run: a file the approved analysis's reviewer
         rejected (or left undecided) must be unchanged. True when it HALTED.
@@ -2659,7 +2804,7 @@ class StateMachine:
         try:
             from config import HarnessConfig as _HCrg
             rel, dec = RS.approved_doc_decisions(
-                self.repo_root, _HCrg.load(self.harness_dir), run.feature_id)
+                self.repo_root, _HCrg.load(self.harness_dir), run.feature_id, run)
         except Exception:
             return False
         barred = {f for f, d in dec.items() if d != "approve"}

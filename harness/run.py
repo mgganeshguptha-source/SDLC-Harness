@@ -732,6 +732,28 @@ def cmd_status(args):
     _report(run)
 
 
+def _is_open_question(run) -> bool:
+    """The run stopped for [NEEDS CLARIFICATION] items. Every other needs_input
+    stop used to print that text too (OP014-39827 stopped at the acceptance
+    criteria and told the developer to answer questions that did not exist)."""
+    return (run.status == "needs_input"
+            and getattr(run, "halt_gate", None) in (None, "clarification"))
+
+
+def stop_reason(run) -> list:
+    """The closing lines for a stopped run: which phase, which gate, what exactly."""
+    import halt_gates as _HG
+    gate = getattr(run, "halt_gate", None)
+    label = _HG.LABELS.get(gate, "stopped by an interlock")
+    detail = " ".join(str(getattr(run, "halt_detail", None) or "").split())
+    word = "HALTED" if run.status == "halted" else "NEEDS A PERSON"
+    out = [f"\n>>> {word} at '{run.current_phase}': {label}."]
+    if detail:
+        out.append(f">>> Reason: {detail}")
+    out.append(">>> Details and what to do are in the log above, where the phase stopped.")
+    return out
+
+
 def _report(run: RunState):
     print("\n--- HARNESS STATUS ---")
     print(f"feature : {run.feature_id}")
@@ -804,8 +826,9 @@ def _report(run: RunState):
         print(f"\n>>> Phase '{run.current_phase}' awaits your review.")
         print(">>> Run:  python run.py approve --repo <path>")
         print(">>>   or: python run.py reject  --repo <path> --feedback \"...\"")
-    elif run.status == "halted":
-        print("\n>>> HALTED by an interlock. Inspect the log above for the reason.")
+    elif run.status in ("halted", "needs_input") and not _is_open_question(run):
+        for ln in stop_reason(run):
+            print(ln)
     elif run.status == "needs_input" and getattr(run, "mode", "build") == "analysis":
         import analysis as _ANr
         _k = _ANr.run_kind(run)

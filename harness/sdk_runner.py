@@ -1252,8 +1252,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     story = run.story
     # BUILD run from an approved multi-repo analysis: the model gets only this
     # repo's part (analysis_slice.py). The harness's checks keep the full text.
-    if (getattr(run, "mode", None) or "build") == "build" and \
-            (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+    import analysis as _ANp
+    if _ANp.is_analysis_build(run):
         try:
             import analysis_slice as _SL
             from release_scope import this_repository as _this_sl
@@ -1262,6 +1262,23 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         except Exception as _e:
             story = run.story
             print(f"  [analysis-slice] full document (slicing failed: {_e})")
+    # After context there is ONE list of acceptance criteria: the context file's.
+    # The story's own numbered list comes out of the prompt (it may number them
+    # differently), and the harness appends the exact list at the end.
+    _criteria_block = ""
+    if (getattr(run, "mode", None) or "build") == "build" and \
+            phase.id not in ("repo_instructions", "context"):
+        try:
+            import ac_validation as _ACp
+            from config import HarnessConfig as _HCac
+            _criteria_block = _ACp.prompt_block(
+                phase.id, Path(repo_root), run,
+                _HCac.load(Path(repo_root) / ".harness").context_output_dir)
+            if _criteria_block:
+                story = _ACp.strip_story_criteria(story or "")
+        except Exception as _e:
+            _criteria_block = ""
+            print(f"  [criteria] list not added to the prompt ({type(_e).__name__}: {_e})")
     rr = str(repo_root).replace("\\", "/").rstrip("/")
     # In a multi-module repo the hand-written code lives under <app-module>/src/...,
     # not repo-root/src/... Tell the agent the ACTUAL module-relative paths so its
@@ -1468,7 +1485,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     # mode after unit_testing, and unit-test mode's second phase (task() picks
     # that mode's framing). review_dossier carries the phase's own material.
     import unit_test_review as _UTRp
-    unit_test_review_task = _UTRp.task(run, rr, review_dossier, src_main, src_test)
+    unit_test_review_task = _UTRp.task(run, rr, review_dossier, src_main, src_test,
+                                       story=story)
 
     # Build mode: the coverage target and where coverage starts (coverage_start.py).
     if not _ut_mode:
@@ -1717,9 +1735,12 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     # folder (and attached). Make its decisions binding on the phases that plan
     # and write the fix.
     _approved_analysis_block = ""
-    if phase.id in ("context", "prompt_steps", "coding") and \
-            (getattr(run, "mode", None) or "build") == "build" and \
-            (getattr(run, "story_path", None) or "").lower().endswith("-analysis.md"):
+    if phase.id in ("context", "prompt_steps", "coding") and _ANp.is_analysis_build(run):
+        _acs_from = (
+            "use them as the story's acceptance criteria, as written"
+            if phase.id == "context" or not _criteria_block else
+            "the context phase has carried them over, so work from the ACCEPTANCE CRITERIA "
+            "list at the end of this prompt")
         try:
             from release_scope import this_repository as _this_repo
             _this_repo_name = _this_repo(Path(repo_root)) or "this repository"
@@ -1736,8 +1757,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"design the exact edits against the code as it is now, and do not copy "
             f"code from the document as is (it was written during analysis and may "
             f"be out of date); its 'Acceptance "
-            f"criteria' section holds the acceptance criteria — use them as the "
-            f"story's acceptance criteria, as written. In its 'Release scope "
+            f"criteria' section holds the acceptance criteria — {_acs_from}. "
+            f"In its 'Release scope "
             f"check' table, a file whose reviewer decision is Reject (or still "
             f"'Approve / Reject') must NOT be created or changed; plan the fix "
             f"without it, and if that is not possible, say so as a blocker instead "
@@ -1860,6 +1881,12 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"Fill every section you can from the story. For any genuine ambiguity, write a "
             f"precise '[NEEDS CLARIFICATION]: <missing dimension>' line in Section 8 — do NOT "
             f"guess and do NOT use vague language. Do NOT modify any source files. "
+            f"KEEP THE STORY'S CRITERIA NUMBERS: when the story numbers its acceptance "
+            f"criteria, every one of them appears in your Acceptance Criteria section under "
+            f"the same number and with the same meaning. To split AC-3, write AC-3.1, AC-3.2 "
+            f"(never AC-3 and a new AC-4). A criterion you add takes the next number after "
+            f"the story's highest. Later phases see only your list, and the harness checks "
+            f"that none of the story's is missing. "
             f"{_context_followup}"
             f"{_reference_block}"
             f"{_approved_analysis_block}"
@@ -1993,8 +2020,10 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"Read the newest context .md file from this directory on disk (there is "
             f"no chat attachment): {ctx_dir}\n"
             f"  STORY: {story}\n"
-            f"Take EVERY acceptance criterion verbatim with its identifier, then rule "
-            f"on each one independently against the code as it now stands. Work "
+            f"Rule on EVERY acceptance criterion in the harness's list at the end of this "
+            f"prompt (when there is none: every one in the context file), by its identifier "
+            f"and its exact wording, "
+            f"each one independently against the code as it now stands. Work "
             f"criterion by criterion, NOT file by file: reading the code first and "
             f"matching criteria to it afterwards is how an unimplemented criterion "
             f"gets overlooked, because nothing on screen is missing.\n"
@@ -2147,7 +2176,7 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     if phase.id in ("prompt_steps", "coding", "unit_testing"):
         base += _generated_naming_block(repo_root)
 
-    out = base
+    out = base + _criteria_block
     if run.last_feedback and run.approvals.get(phase.id) == "rejected":
         out += f"\n\nThe previous attempt was REJECTED. Address this feedback:\n{run.last_feedback}\n"
     return out

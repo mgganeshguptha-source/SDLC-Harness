@@ -12,6 +12,11 @@ is wrong too.
 WHAT IT DOES (after unit_testing finishes OK; not when the phase is skipped by
 skip_phases)
   - the phase wrote or changed at least one test file    -> carry on
+  - this story already has tests: the phase changed none
+    now, but an earlier pass or run of the story wrote
+    some (a resume re-enters with them in place), and no
+    gate sent the phase back to change them              -> carry on; the build and
+                                                            coverage gates judge them
   - nothing to test: build mode and coding changed no
     production file                                      -> carry on
   - build mode, no test written, and the phase wrote a
@@ -72,6 +77,19 @@ def written(before: dict, after: dict) -> list:
     return sorted(f for f, h in after.items() if before.get(f) != h)
 
 
+def already_written(repo_root, cfg) -> list:
+    """Test files this story added or changed against its base branch, whatever pass
+    or run wrote them. [] when git cannot tell."""
+    try:
+        import handoff as _HO
+        files = _HO.changed_files(Path(repo_root), _HO.base_ref_from_env())
+    except Exception:
+        return []
+    return sorted(f for f in files
+                  if f.endswith(_CODE_EXT) and cfg.is_test_file(f)
+                  and (Path(repo_root) / f).is_file())
+
+
 def read_reason(repo_root) -> str:
     try:
         t = (Path(repo_root) / NO_TESTS_FILE).read_text(encoding="utf-8").strip()
@@ -109,6 +127,18 @@ def after_phase(sm, run, phase, before: dict | None) -> bool:
         run.no_tests_reason = ""
         sm.log(f"  [tests] unit_testing wrote or changed {len(new)} test file(s)")
         return False
+    # On a resume the story's tests are already on the working branch. "They cover
+    # it" is a valid answer then; insisting on a change bought a second Opus pass
+    # for nothing (OP014-39827). Not when a gate sent the phase back: that feedback
+    # asked for a change.
+    if run.approvals.get(phase.id) != "rejected":
+        have = already_written(repo_root, cfg)
+        if have:
+            run.iterations.pop(_COUNTER, None)
+            run.no_tests_reason = ""
+            sm.log(f"  [tests] no change needed: this story already has {len(have)} test "
+                   f"file(s), e.g. {have[0]} — on to the build gate")
+            return False
     ut = UT.is_unit_test(run)
     if not ut and not (getattr(run, "changed_main_files", None) or []):
         sm.log("  [tests] no test written; coding changed no production file — nothing "

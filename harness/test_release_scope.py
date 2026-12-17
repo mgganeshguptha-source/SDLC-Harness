@@ -60,6 +60,14 @@ def _doc(files_section: str) -> str:
             "## 14. Lead approval\n\n| Item | Decision | Notes |\n|---|---|---|\n")
 
 
+def _pub(text: str) -> str:
+    """The document as the harness publishes it: with its analysed-source stamp,
+    which is how a build run recognises an approved analysis."""
+    return AN.stamped(text, {"commit": "abc", "branch": "b", "analysed_at": "t",
+                             "story_path": "s", "story_sha256": "h", "run_id": "1",
+                             "actor": "a"})
+
+
 FILES_TABLE = (
     "### Files the recommended option changes\n\n"
     "| Repository | File | Change | Why this file must change |\n"
@@ -302,7 +310,7 @@ def test_build_run_is_bound_by_the_approved_analysis():
         run = RunState(feature_id="PC-9", story=STORY_PRS, current_phase="context",
                        story_path="stories/PC-9.md")
         assert "APPROVED ANALYSIS" not in build_task_prompt(phase_by_id("context"), run, repo)
-        run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="context",
+        run = RunState(feature_id="PC-9", story=_pub(_doc(FILES_TABLE)), current_phase="context",
                        story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         for pid in ("context", "prompt_steps", "coding"):
             p = build_task_prompt(phase_by_id(pid), run, repo)
@@ -445,14 +453,14 @@ def test_build_halts_when_the_analysis_story_still_holds_template_text():
         repo, hd = _setup(d)
         sm, run = _sm_build(repo, hd)
         run.story_path = "stories/PC-9/PC-9-analysis.md"
-        run.story = _doc(FILES_TABLE).replace(
+        run.story = _pub(_doc(FILES_TABLE)).replace(
             "- AC-1: GET /owners/1 returns fullName 'George Franklin'.",
             "- AC-1: <given the reproduction from section 1, the expected behaviour now happens>")
         assert sm._prepare_release_scope(run, phase_by_id("context")) is True
         assert run.halt_gate == HG.CLARIFICATION and "template text" in run.halt_detail
         sm, run = _sm_build(repo, hd)
         run.story_path = "stories/PC-9/PC-9-analysis.md"
-        run.story = _doc(FILES_TABLE)
+        run.story = _pub(_doc(FILES_TABLE))
         assert sm._prepare_release_scope(run, phase_by_id("context")) is False
 
 
@@ -716,7 +724,7 @@ def test_build_prompt_limits_the_run_to_its_own_repo():
     try:
         with tempfile.TemporaryDirectory() as d:
             repo, hd = _setup(d)
-            run = RunState(feature_id="PC-9", story=_doc(MULTI_TABLE), current_phase="context",
+            run = RunState(feature_id="PC-9", story=_pub(_doc(MULTI_TABLE)), current_phase="context",
                            story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
             for pid in ("context", "prompt_steps", "coding"):
                 p = build_task_prompt(phase_by_id(pid), run, repo)
@@ -736,7 +744,7 @@ def test_suggested_fix_is_an_approach_not_code_to_copy():
         p = build_task_prompt(phase_by_id("bug_analysis"), run, repo)
         assert "the APPROACH for the recommended option, in words" in p
         assert "at most about 15 lines" in p and "more than 8 files" in p
-        run = RunState(feature_id="PC-9", story=_doc(FILES_TABLE), current_phase="coding",
+        run = RunState(feature_id="PC-9", story=_pub(_doc(FILES_TABLE)), current_phase="coding",
                        story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         p = build_task_prompt(phase_by_id("coding"), run, repo)
         assert "reviewed APPROACH to follow" in p and "do not copy" in p
@@ -819,11 +827,11 @@ def test_build_precheck_runs_with_an_empty_suggested_fix():
         repo, hd = _setup(d)
         sm, run = _sm_build(repo, hd)
         run.story_path = "stories/PC-9/PC-9-analysis.md"
-        run.story = _trim(_doc(FILES_TABLE), drop_b=True)
+        run.story = _pub(_trim(_doc(FILES_TABLE), drop_b=True))
         assert sm._prepare_release_scope(run, phase_by_id("context")) is False
         sm, run = _sm_build(repo, hd)
         run.story_path = "stories/PC-9/PC-9-analysis.md"
-        run.story = _trim(_doc(FILES_TABLE), drop_rec=True)
+        run.story = _pub(_trim(_doc(FILES_TABLE), drop_rec=True))
         assert sm._prepare_release_scope(run, phase_by_id("context")) is True
         assert "no approved fix" in run.halt_detail
     os.environ.pop("GITHUB_REPOSITORY", None)
@@ -834,7 +842,7 @@ def test_build_prompt_falls_back_to_the_recommended_option():
     from phases import phase_by_id
     with tempfile.TemporaryDirectory() as d:
         repo, hd = _setup(d)
-        run = RunState(feature_id="PC-9", story=_trim(_doc(FILES_TABLE)), current_phase="context",
+        run = RunState(feature_id="PC-9", story=_pub(_trim(_doc(FILES_TABLE))), current_phase="context",
                        story_path=AN.doc_rel(HarnessConfig(), "PC-9"))
         p = build_task_prompt(phase_by_id("context"), run, repo)
         assert "the recommended option in its 'Fix options' / 'Implementation options' section" in p

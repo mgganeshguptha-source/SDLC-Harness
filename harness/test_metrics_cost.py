@@ -56,7 +56,7 @@ def test_zero_rates_switch_the_estimate_off():
 def test_record_carries_the_cost_fields():
     run = RunState(feature_id="OP-1", story="s", current_phase="context")
     rec = metrics.build_record(run, Path("."), _cfg(), log=quiet)
-    assert rec["schema_version"] == 17
+    assert rec["schema_version"] == 18
     for key in ("est_ai_credits_total", "est_usd_total",
                 "est_nano_aiu_per_credit", "est_usd_per_ai_credit"):
         assert key in rec

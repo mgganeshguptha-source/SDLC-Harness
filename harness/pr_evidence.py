@@ -134,17 +134,18 @@ def _md(text: str) -> str:
 
 
 def checklist_lines(v) -> list:
-    """Unticked reviewer checklist for every criterion still UNVERIFIABLE when
-    the PR is raised. [] when there are none. The harness could not settle
-    these; a person must, before merging. Each item carries the validator's
-    "would resolve it" step so the reviewer knows what to check."""
+    """Unticked reviewer checklist for every criterion still UNVERIFIABLE, or with
+    NO verdict at all, when the PR is raised. [] when there are none. The harness
+    could not settle these; a person must, before merging. Each item carries the
+    validator's "would resolve it" step so the reviewer knows what to check."""
     try:
-        acs = list(getattr(v, "unverifiable", []) or [])
+        unchecked = list(getattr(v, "unvalidated", []) or [])
+        acs = list(getattr(v, "unverifiable", []) or []) + unchecked
         if not acs:
             return []
         details = getattr(v, "details", {}) or {}
         out = [CHECKLIST_START,
-               "### Reviewer checklist: criteria the harness could not verify",
+               "### Reviewer checklist: criteria the harness could not verify or did not check",
                "",
                "Check each item yourself, then tick it. The `ac-checklist` check "
                "fails while any box below is unticked.",
@@ -152,8 +153,12 @@ def checklist_lines(v) -> list:
         for a in acs:
             d = details.get(a, {})
             line = f"- [ ] **{a}**"
+            if a in unchecked:
+                line += " (not checked by the harness)"
             if d.get("criterion"):
                 line += f": {_md(d['criterion'])}"
+            if a in unchecked:
+                line += " How to check: read the change and its tests against this criterion."
             if d.get("would_resolve"):
                 line += f" How to check: {_md(d['would_resolve'])}"
             out.append(line)
@@ -211,7 +216,7 @@ def evidence_lines(repo_root, run) -> list:
                     + [(a, "NOT_MET") for a in v.not_met]
                     + [(a, "UNVERIFIABLE (a test could settle it)" if a in uv_test
                         else "UNVERIFIABLE (needs a person)") for a in v.unverifiable]
-                    + [(a, "NO VERDICT") for a in v.unvalidated])
+                    + [(a, "NOT CHECKED by the harness") for a in v.unvalidated])
             if rows:
                 def _key(r):
                     try:
@@ -313,6 +318,7 @@ def evidence_lines(repo_root, run) -> list:
         ("build", "validation_attempts"), ("compile check", "compile_attempts"),
         ("acceptance criteria", "ac_attempts"),
         ("unverified criteria, tests added", "ac_test_attempts"),
+        ("criteria with no verdict, validation repeated", "ac_recheck_attempts"),
         ("coverage", "coverage_attempts"),
         ("plan scope", "scope_attempts"),
         ("unit test review", "unit_test_review_attempts"))]

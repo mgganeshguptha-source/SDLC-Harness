@@ -182,7 +182,8 @@ def dossier(repo_root, run, cfg, log=print) -> str | None:
     return d
 
 
-def task(run, rr: str, dossier_text: str | None, src_main: str, src_test: str) -> str:
+def task(run, rr: str, dossier_text: str | None, src_main: str, src_test: str,
+         story: str | None = None) -> str:
     """The phase prompt. Unit-test mode keeps its own framing (tests for
     existing, unchanged code; classes under test from the batch)."""
     import unit_test_mode as _UTm
@@ -191,7 +192,7 @@ def task(run, rr: str, dossier_text: str | None, src_main: str, src_test: str) -
                                 verdict_rel=VERDICT_FILE)
     from unit_test_mode import review_rules
     head = (f"Unit-test review for story {run.feature_id}.\n"
-            f"  STORY: {run.story}\n")
+            f"  STORY: {run.story if story is None else story}\n")
     rules = review_rules(rr, verdict_rel=VERDICT_FILE, build_mode=True)
     if dossier_text:
         return (head + "ALL review material is INLINE below — every test file this run "

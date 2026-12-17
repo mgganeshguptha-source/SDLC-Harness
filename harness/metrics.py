@@ -88,7 +88,9 @@ from pathlib import Path
 # to guess which repo config produced the figure. ESTIMATES (see _cost_estimate).
 # v17: analysis_kind (bug | story) on analysis-mode runs, null otherwise. Before
 # v17 a bug analysis and a story analysis were indistinguishable in the record.
-SCHEMA_VERSION = 17
+# v18: ac_recheck_runs — validation repeated for criteria with no verdict (not a
+# loop to coding; loopback_ac counts only NOT_MET from v18 on).
+SCHEMA_VERSION = 18
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -258,6 +260,7 @@ def build_record(run, repo_root: Path, cfg=None, log=print) -> dict:
         "loopback_validation": getattr(run, "validation_attempts", 0),
         "loopback_scope": getattr(run, "scope_attempts", 0),
         "loopback_ac": getattr(run, "ac_attempts", 0),
+        "ac_recheck_runs": getattr(run, "ac_recheck_attempts", 0),
 
         # --- cost ---
         # credit_source says which method produced the cost fields below:
@@ -408,7 +411,7 @@ def _add_context_metrics(rec: dict, repo_root: Path, cfg, log) -> None:
                 # number of scoring dimensions ever changes.
                 rec["quality_score"] = round(
                     100 * int(m.group(1)) / max(int(m.group(2)), 1))
-            ids = set(re.findall(r"^[\s\-\*>\u2022]*\**\s*(AC-[0-9]+(?:\.[0-9]+)?)\s*:",
+            ids = set(re.findall(r"^[\s\-\*>\u2022]*\**\s*(AC-[0-9]+(?:\.[0-9]+)*)\s*:",
                                  text, re.MULTILINE))
             rec["ac_total"] = len(ids) or None
             rec["ac_assumed"] = len(re.findall(r"\[ASSUMED\]", text)) or 0
