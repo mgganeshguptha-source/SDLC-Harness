@@ -1,0 +1,6 @@
+story,type,sprint,release_month,manual_effort_hours,dev_hours_with_harness,issues_found_in_pr_review,defects_found_later
+OP014-39827,bug_analysis,Sprint 24,Dec 2026,24,3,,
+OP014-39827,build,Sprint 25,Dec 2026,16,4,1,0
+OP018-6418,build,Sprint 23,Dec 2026,40,6,2,0
+OP018-6500,story_analysis,Sprint 24,Jan 2027,10,1.5,,
+OP020-101,unit_test,Sprint 24,Dec 2026,12,2,1,0

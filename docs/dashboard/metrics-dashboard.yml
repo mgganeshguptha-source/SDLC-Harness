@@ -1,0 +1,90 @@
+# Harness Metrics Dashboard - reference copy of the caller workflow.
+#
+# Copy this file to .github/workflows/metrics-dashboard.yml on the DEFAULT branch
+# of the service repo that holds COPILOT_GITHUB_TOKEN (at BCBSM: dx_mpa-harness).
+# Then: Actions -> Harness Metrics Dashboard -> Run workflow, and download the
+# "harness-dashboard" artifact (HTML + CSV) from the finished run.
+#
+# Optional tag file (sprint, release month, manual effort, review findings):
+# keep it at harness-dashboard/story-tags.csv on the default branch of the same
+# repo. Columns are documented in docs/dashboard/README.md. Without it the
+# dashboard still builds; sprint and release month show as Untagged and the
+# value figures stay empty.
+
+name: Harness Metrics Dashboard
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Service repos, comma-separated (owner/repo)"
+        required: true
+        default: "BCBSM/dx_mpa-harness"
+      engine_ref:
+        description: "Engine branch or tag that has tools/metrics_dashboard.py"
+        required: true
+        default: "v1"
+      blended_rate:
+        description: "Blended rate in USD per hour for value figures (blank = enter it on the page)"
+        required: false
+        default: ""
+      tags_path:
+        description: "Tag file in this repo (default branch)"
+        required: false
+        default: "harness-dashboard/story-tags.csv"
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out engine
+        uses: actions/checkout@v4
+        with:
+          repository: BCBSM/dx_SDLC-Harness
+          ref: ${{ inputs.engine_ref }}
+          token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          path: engine
+
+      - name: Check out this repo's tag file
+        uses: actions/checkout@v4
+        with:
+          path: caller
+          sparse-checkout: harness-dashboard
+
+      - name: Collect metrics from service repos
+        env:
+          GH_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          mkdir -p input
+          for r in $(echo "$REPOS" | tr ',' ' '); do
+            git clone --depth 1 --branch harness-metrics \
+              "https://x-access-token:${GH_TOKEN}@github.com/${r}.git" \
+              "input/$(basename "$r")" || echo "WARN: could not read harness-metrics in $r"
+          done
+
+      - name: Build dashboard
+        env:
+          TAGS_PATH: ${{ inputs.tags_path }}
+          BLENDED_RATE: ${{ inputs.blended_rate }}
+        run: |
+          EXTRA=""
+          if [ -n "$TAGS_PATH" ] && [ -f "caller/$TAGS_PATH" ]; then
+            EXTRA="$EXTRA --tags caller/$TAGS_PATH"
+          else
+            echo "No tag file at '$TAGS_PATH' - sprint and release month will show as Untagged."
+          fi
+          if [ -n "$BLENDED_RATE" ]; then
+            EXTRA="$EXTRA --blended-rate $BLENDED_RATE"
+          fi
+          python3 engine/tools/metrics_dashboard.py input -o harness-dashboard.html --csv runs.csv $EXTRA
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harness-dashboard
+          path: |
+            harness-dashboard.html
+            runs.csv
