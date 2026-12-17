@@ -192,6 +192,18 @@ exactly as for a multi-repo bug analysis: only its own repo's rows, only the
 ACs tagged `[repo: <name>]` with it, its own contract row. See
 `docs/story-analysis-template.md`.
 
+**Each build sees only its own part.** The reviewed document stays ONE file,
+copied unchanged to every repo. When a build run reads it, the harness cuts it
+down to that repo's part before any model sees it (`harness/analysis_slice.py`,
+plain text processing, no model): other repos' rows in tables with a Repository
+column, their `### <repo>` subsections of the Suggested implementation / code
+fix section, their `[repo: ...]`-tagged ACs and the Build order block are
+removed; the Contract dependencies and Repositories tables, the harness blocks
+and untagged ACs are kept. The harness's own checks still read the full
+document. If the repo is unknown, only one repo is named, or no AC would be
+left for this repo, the full document is used. The log shows
+`[analysis-slice]` per phase.
+
 Repos the story may touch must be in `.harness/repo_list.yaml` with good
 `purpose` lines — a repo not listed there cannot be found. Raise
 `reference_repos_max_analysis` (default 5) for stories that touch more repos.
