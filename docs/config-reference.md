@@ -91,8 +91,11 @@ uses the engine default (`harness/config.py`).
 - **`min_coverage`** — fraction on the changed classes (0.90 = 90%); 0 = gate off.
   Frontend: read from the Istanbul summary; only TypeScript counts, a
   templates/styles-only change counts as covered.
-- **`coverage_scope`** — `changed` (recommended: "did my change get tested") or
-  `global` (whole module, legacy).
+- **`coverage_scope`** — `changed` (the whole of each changed class),
+  `changed_lines` (only the lines this run added or changed; suits large existing
+  classes) or `global` (whole module, legacy). `changed_lines` needs the JaCoCo
+  XML next to the CSV (Maven's `jacoco:report` writes it; with jacococli add
+  `--xml`); without it the gate falls back to `changed` and logs it.
 - **`coverage_command`** (Maven/JaCoCo) — produces the CSV after tests pass
   (`jacoco:report` binds to prepare-package, which `test` never reaches). Two
   rules for multi-module repos (BCBSM, 2026-10-22):
@@ -114,8 +117,10 @@ uses the engine default (`harness/config.py`).
   and tells that pass the target and the changed classes' coverage now. With
   `coverage_scope: changed` it also says the WHOLE class is measured, not only
   the changed lines, so a legacy class is covered in one pass instead of over
-  several loopbacks. It costs one extra coverage run per story (not repeated on
-  coverage loopbacks, or when code and tests are unchanged) and never halts: if
+  several loopbacks. With `changed_lines` it lists the changed line numbers and
+  says not to test code the story did not change. Every module's report is read.
+  It costs one extra coverage run per story (not repeated on
+  coverage loopbacks, or when code, tests and coverage settings are unchanged) and never halts: if
   no report is produced, the prompt says coverage was not measured.
 
 ### Frontend modes

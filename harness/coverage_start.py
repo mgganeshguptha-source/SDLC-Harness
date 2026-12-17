@@ -3,20 +3,26 @@ coverage_start.py — tell the first unit_testing pass where coverage starts and
 where it must end (build mode).
 
 WHY
-The coverage gate after unit_testing measures the WHOLE of each changed class
-(coverage_scope: changed), not only the lines the story changed. A legacy class
+With coverage_scope: changed the gate after unit_testing measures the WHOLE of
+each changed class, not only the lines the story changed. A legacy class
 with no tests can therefore start far below min_coverage, and a test author who
 is told only "write tests for this story" writes tests for the change, lands at
 26%, and is sent back again and again (OP014-41576: 26% -> 86.8% over three
 passes). The model cannot know the target or the starting point unless the
 harness tells it.
 
+With coverage_scope: changed_lines the gate measures only the lines this run
+changed, and the prompt must say exactly that. Until 2026-12-17 it said "the
+whole module" and asked for tests of every method of the class, so the model
+wrote (and was billed for) tests the gate never looks at (OP014-39827).
+
 WHAT THE HARNESS DOES — deterministic, no AI
   prepare()      before unit_testing, in build mode, when the coverage gate is
                  on: runs coverage_command on the code as it is now (the story's
                  production change plus the tests that already exist) and reads
-                 the same report the gate reads, for the same changed classes.
-                 The result is stored in run.coverage_start.
+                 the same reports the gate reads (every module's), with the
+                 gate's own functions, for the same lines or classes. The
+                 result is stored in run.coverage_start.
   prompt_block() the numbers and the target for the unit_testing prompt.
 
 It measures only on a pass that is not a coverage loopback (the gate has just
@@ -73,9 +79,14 @@ def applies(cfg, run, harness_dir=None) -> tuple[bool, str]:
 
 
 def fingerprint(repo_root, cfg, files: list) -> str:
-    """Hash of the changed production files and every test file in the tree."""
+    """Hash of the changed production files, every test file in the tree and the
+    coverage settings. The settings count because a resume after a fixed
+    coverage_command or a changed coverage_scope must measure again."""
     repo_root = Path(repo_root)
     h = hashlib.sha1()
+    h.update(b"v2\0")                  # bump when measure() changes meaning
+    for key in ("coverage_command", "coverage_csv", "coverage_scope", "coverage_metric"):
+        h.update(f"{key}={getattr(cfg, key, '')}\0".encode("utf-8"))
     for rel in sorted(files):
         h.update(rel.encode("utf-8"))
         try:
@@ -109,21 +120,72 @@ def _run(repo_root, cfg, log) -> tuple[int | None, str]:
         return None, f"{type(e).__name__}: {e}"
 
 
+def _drop_stale_reports(repo_root: Path, cfg) -> None:
+    """Delete the JaCoCo reports an earlier build left, in EVERY module: one that
+    survives would be read as today's numbers."""
+    from validation import _jacoco_xml_candidates
+    try:
+        csvs = cfg.coverage_csv_candidates(repo_root)
+        xmls = [x for x in _jacoco_xml_candidates(csvs)
+                if x.name.lower().startswith("jacoco")]
+    except Exception:
+        return
+    for f in [*csvs, *xmls]:
+        try:
+            f.unlink()
+        except Exception:
+            pass
+
+
+def _line_ranges(nums) -> str:
+    """{50, 51, 52, 60} -> '50-52, 60'."""
+    out, start, prev = [], None, None
+    for n in sorted(nums or []):
+        if prev is not None and n == prev + 1:
+            prev = n
+            continue
+        if start is not None:
+            out.append(f"{start}-{prev}" if prev != start else str(start))
+        start = prev = n
+    if start is not None:
+        out.append(f"{start}-{prev}" if prev != start else str(start))
+    return ", ".join(out)
+
+
+def _changed_lines(repo_root: Path, files: list) -> dict:
+    """{file: '50-52, 60'} for each changed Java file git can diff."""
+    from validation import _changed_line_numbers
+    out = {}
+    for f in files:
+        if not str(f).endswith(".java"):
+            continue
+        try:
+            text = _line_ranges(_changed_line_numbers(repo_root, f))
+        except Exception:
+            text = ""
+        if text:
+            out[f] = text
+    return out
+
+
 def measure(repo_root, cfg, files: list, log=print) -> dict:
     """Run coverage_command and read the gate's own numbers for `files`.
 
     Returns {"measured": bool, "pct": float|None, "covered": int, "missed": int,
-    "per_file": {file: pct|None}, "note": str}."""
+    "per_file": {file: pct|None}, "note": str, "basis": str, "lines": dict}.
+    basis is what the numbers (and the gate) cover: "changed_lines", "changed"
+    (whole changed classes) or "global". It differs from coverage_scope only
+    when changed_lines cannot be measured and the gate, too, falls back to whole
+    classes. lines: {file: changed line numbers}, changed_lines only."""
+    from validation import (_jacoco_xml_candidates, _parse_changed_coverage_multi,
+                            _parse_changed_lines_coverage, _parse_coverage)
     repo_root = Path(repo_root)
+    scope = str(cfg.coverage_scope)
     out = {"measured": False, "pct": None, "covered": 0, "missed": 0,
-           "per_file": {f: None for f in files}, "note": ""}
-    # A report left by an earlier build would be read as today's numbers.
-    stale = cfg.resolved_coverage_csv(repo_root)
-    if stale is not None:
-        try:
-            stale.unlink()
-        except Exception:
-            pass
+           "per_file": {f: None for f in files}, "note": "",
+           "basis": scope if scope in ("changed", "changed_lines") else "global",
+           "lines": _changed_lines(repo_root, files) if scope == "changed_lines" else {}}
+    _drop_stale_reports(repo_root, cfg)
     rc, tail = _run(repo_root, cfg, log)
     csv_path = cfg.resolved_coverage_csv(repo_root)
     if csv_path is None:
@@ -132,19 +194,31 @@ def measure(repo_root, cfg, files: list, log=print) -> dict:
         if tail.strip():
             log("  [coverage-start] command output tail:\n" + tail)
         return out
-    from validation import _parse_changed_coverage, _parse_coverage
     metric = cfg.coverage_metric
-    if cfg.coverage_scope in ("changed", "changed_lines"):
-        pct, cov, miss, _labels = _parse_changed_coverage(csv_path, metric, files)
-    else:
-        pct, cov, miss = _parse_coverage(csv_path, metric), 0, 0
-    try:
-        import unit_test_mode as _UT
-        found, per = _UT.measure(repo_root, cfg, files)
-        if found:
-            out["per_file"] = {f: (per.get(f) or {}).get("pct") for f in files}
-    except Exception:
-        pass
+    # A multi-module build writes one report per module and the changed class is
+    # in only one of them: read them all, as the gate does.
+    csvs = cfg.coverage_csv_candidates(repo_root) or [csv_path]
+    pct, cov, miss = None, 0, 0
+    if out["basis"] == "changed_lines":
+        xmls = _jacoco_xml_candidates(csvs)
+        pct, cov, miss, _m, why = _parse_changed_lines_coverage(
+            xmls, metric, repo_root, files)
+        if pct is not None:
+            for f in files:
+                out["per_file"][f] = _parse_changed_lines_coverage(
+                    xmls, metric, repo_root, [f])[0]
+        else:
+            log(f"  [coverage-start] changed-lines coverage not measurable ({why}) — "
+                f"measuring the whole changed classes, as the gate will")
+            out["basis"] = "changed"
+    if out["basis"] == "changed":
+        pct, cov, miss = _parse_changed_coverage_multi(csvs, metric, files)[:3]
+        for f in files:
+            out["per_file"][f] = _parse_changed_coverage_multi(csvs, metric, [f])[0]
+    elif out["basis"] == "global":
+        pct = _parse_coverage(csv_path, metric)
+        for f in files:
+            out["per_file"][f] = _parse_changed_coverage_multi(csvs, metric, [f])[0]
     out.update(measured=pct is not None, pct=pct, covered=int(cov or 0),
                missed=int(miss or 0))
     if pct is None:
@@ -188,7 +262,9 @@ def prepare(run, repo_root, harness_dir, log=print) -> bool:
         **m,
     }
     if m["measured"]:
-        log(f"  [coverage-start] {cfg.coverage_scope}-class {cfg.coverage_metric} coverage "
+        what = {"changed_lines": "changed-lines", "changed": "changed-class"}.get(
+            m["basis"], "global")
+        log(f"  [coverage-start] {what} {cfg.coverage_metric} coverage "
             f"now {m['pct']:.1f}% (covered={m['covered']}, missed={m['missed']}); "
             f"target {cfg.min_coverage:.1f}%")
     return True
@@ -206,10 +282,14 @@ def prompt_block(run) -> str:
         return ""
     target = float(cs["target"])
     metric = str(cs.get("metric", "LINE"))
-    scope = cs.get("scope", "changed")
-    what = ("the WHOLE of each production class this story changed — every method, "
-            "not only the lines the story touched"
-            if scope == "changed" else "the whole module")
+    # basis: what the gate will really measure (an older run-state has none).
+    basis = cs.get("basis") or cs.get("scope", "changed")
+    what = {
+        "changed_lines": "ONLY the production lines this story added or changed — not "
+                         "the rest of the class and not the module",
+        "changed": "the WHOLE of each production class this story changed — every method, "
+                   "not only the lines the story touched",
+    }.get(basis, "the whole module")
     lines = [
         "",
         "COVERAGE GOAL (from .harness/config.yaml, enforced by the harness after you finish):",
@@ -217,6 +297,11 @@ def prompt_block(run) -> str:
         f"at {target:.0f}% or more. Below it you are sent back, and the run halts when "
         f"the retries run out.",
     ]
+    if basis == "changed_lines" and cs.get("lines"):
+        lines.append("  The changed lines (blank lines, comments, braces and imports among "
+                     "them are not counted):")
+        for f, nums in cs["lines"].items():
+            lines.append(f"    - {f}: {nums}")
     loopback = int(getattr(run, "coverage_attempts", 0) or 0) > 0
     if loopback:
         lines.append("  The coverage gate's latest numbers are in the feedback above.")
@@ -235,7 +320,17 @@ def prompt_block(run) -> str:
     else:
         note = cs.get("note") or "not measured"
         lines.append(f"  Starting coverage could not be measured ({note}); assume the "
-                     f"classes have little or no coverage.")
+                     + ("changed lines" if basis == "changed_lines" else "classes")
+                     + " have little or no coverage.")
+    if basis == "changed_lines":
+        lines.append(
+            "  HOW: write the tests that run the changed lines — each changed branch both "
+            "ways, and the null/empty input and error paths of the changed code — and the "
+            "tests the acceptance criteria need. Do NOT write tests for methods or classes "
+            "the story did not change: the gate does not count them. Every test must still "
+            "assert real behaviour; a test that only executes code to raise the number is "
+            "rejected at review.")
+        return "\n".join(lines) + "\n"
     lines += [
         "  HOW: test the story's change first, then the rest of each class — every public "
         "method, each branch both ways, null/empty input and error paths — until the goal "
