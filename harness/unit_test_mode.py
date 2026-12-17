@@ -353,10 +353,10 @@ def resolve(repo_root, cfg, requested: str = "", s: Settings | None = None) -> t
 
 # ------------------------------------------------------------------- coverage
 def measure(repo_root, cfg, files: list, s: Settings | None = None) -> tuple:
-    """Per-file coverage from the report the last build wrote.
+    """Per-file coverage from the report(s) the last build wrote.
 
     Returns (report_found, {file: {"pct": float|None, "covered": int,
-    "total": int}}). pct None = the file has no row in the report. A file with
+    "total": int}}). pct None = the file has no row in any report. A file with
     nothing to cover (an interface) is 100."""
     s = s or settings(cfg)
     repo_root = Path(repo_root)
@@ -383,28 +383,40 @@ def measure(repo_root, cfg, files: list, s: Settings | None = None) -> tuple:
                     out[f]["covered"] += int(m.get("covered") or 0)
                     out[f]["_seen"] = True
     else:
-        csv_path = cfg.resolved_coverage_csv(repo_root)
-        if csv_path is None:
+        # A multi-module build writes one report per module and a class is in only
+        # one of them: read them all, as the build-mode gate does. Each class is
+        # counted once, from the first report that has it.
+        csv_paths = cfg.coverage_csv_candidates(repo_root)
+        if not csv_paths:
             return False, out
         want = {}
         for f in files:
             pk = _java_parts(f)
             if pk[1]:
                 want[pk] = f
-        try:
-            import csv as _csv
-            with csv_path.open(encoding="utf-8") as fh:
-                for row in _csv.DictReader(fh):
-                    pkg = row.get("PACKAGE", "")
-                    top = (row.get("CLASS", "") or "").split("$", 1)[0].split(".", 1)[0]
-                    f = want.get((pkg, top))
-                    if not f:
-                        continue
-                    out[f]["total"] += int(row.get(f"{metric}_MISSED") or 0) + \
-                        int(row.get(f"{metric}_COVERED") or 0)
-                    out[f]["covered"] += int(row.get(f"{metric}_COVERED") or 0)
-                    out[f]["_seen"] = True
-        except Exception:
+        import csv as _csv
+        done, readable = set(), False
+        for csv_path in csv_paths:
+            here = {}
+            try:
+                with Path(csv_path).open(encoding="utf-8") as fh:
+                    for row in _csv.DictReader(fh):
+                        pkg = row.get("PACKAGE", "")
+                        top = (row.get("CLASS", "") or "").split("$", 1)[0].split(".", 1)[0]
+                        f = want.get((pkg, top))
+                        if not f or f in done:
+                            continue
+                        miss = int(row.get(f"{metric}_MISSED") or 0)
+                        cov = int(row.get(f"{metric}_COVERED") or 0)
+                        c, t = here.get(f, (0, 0))
+                        here[f] = (c + cov, t + miss + cov)
+            except Exception:
+                continue           # one unreadable report does not hide the others
+            readable = True
+            for f, (c, t) in here.items():
+                out[f].update(covered=c, total=t, _seen=True)
+                done.add(f)
+        if not readable:
             return False, out
     for f, v in out.items():
         if v.pop("_seen", False):
@@ -510,7 +522,7 @@ def prepare(run, repo_root, harness_dir, log=print) -> bool:
         # A class at target that only needs a repair still belongs in the batch.
         batch = first + batch
     if skipped:
-        log(f"  [unit-test] {len(skipped)} file(s) have no row in the coverage report "
+        log(f"  [unit-test] {len(skipped)} file(s) have no row in any coverage report "
             f"(excluded by the coverage tool?) and are left out, e.g. {skipped[0]}")
     ut.update({
         "metric": s.coverage_metric,
@@ -526,8 +538,18 @@ def prepare(run, repo_root, harness_dir, log=print) -> bool:
     ut.pop("candidates", None)    # the batch is what matters from here on
     run.unit_test = ut
     if not batch:
-        log(f"  [unit-test] every file in scope already meets {s.min_coverage:.1f}% "
-            f"{s.coverage_metric} coverage — nothing to do, no AI phase runs.")
+        if skipped:
+            # Not measured is not the same as covered: never claim the target is met.
+            log(f"  ! [unit-test] nothing to do, no AI phase runs: {len(files) - len(skipped)} "
+                f"of {len(files)} file(s) in scope meet {s.min_coverage:.1f}% "
+                f"{s.coverage_metric} coverage; {len(skipped)} could NOT be measured (in no "
+                f"coverage report). Interfaces are expected here; for any other class, check "
+                f"that test_command / coverage_command writes a report for its module:")
+            for f in skipped[:_LIST_CAP]:
+                log(f"      - {f}")
+        else:
+            log(f"  [unit-test] every file in scope already meets {s.min_coverage:.1f}% "
+                f"{s.coverage_metric} coverage — nothing to do, no AI phase runs.")
         run.status = "done"
         run.save(harness_dir)
         return False

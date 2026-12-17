@@ -261,6 +261,73 @@ def test_measure_jacoco_and_select_batch():
     assert agg == 10.0
 
 
+# --- multi-module repos: one JaCoCo report per module (backlog 39) ---
+_MM_CFG = ("source_globs: ['app/*/src/main/**']\ntest_globs: ['app/*/src/test/**']\n"
+           "coverage_csv: build/reports/jacoco/test/jacocoTestReport.csv\n"
+           "coverage_command: ''\n")
+_MM_A = "app/a-common/src/main/java/com/x/common/Common.java"
+_MM_B = "app/b-service/src/main/java/com/x/svc/Svc.java"
+_MM_REP = "build/reports/jacoco/test/jacocoTestReport.csv"
+
+
+def _mm(service_row=True, a_cov="1,9"):
+    head = "GROUP,PACKAGE,CLASS,LINE_MISSED,LINE_COVERED\n"
+    files = {_MM_A: "class Common {}", _MM_B: "class Svc {}",
+             f"app/a-common/{_MM_REP}": head + f"g,com.x.common,Common,{a_cov}\n"}
+    if service_row:
+        files[f"app/b-service/{_MM_REP}"] = (
+            head + "g,com.x.svc,Svc,90,5\ng,com.x.svc,Svc.Inner,5,0\n")
+    return _repo(files, _MM_CFG)
+
+
+def test_measure_reads_every_modules_report():
+    root = _mm()
+    found, pf = UT.measure(root, _cfg(root), [_MM_A, _MM_B])
+    assert found
+    assert pf[_MM_A]["pct"] == 90.0
+    assert pf[_MM_B] == {"pct": 5.0, "covered": 5, "total": 100}    # inner class added
+    batch, _, skipped = UT.select_batch(pf, [_MM_A, _MM_B], 90.0, 5, found)
+    assert batch == [_MM_B] and skipped == []
+
+
+def test_class_in_two_reports_is_counted_once():
+    root = _mm()
+    extra = root / "app/c-web" / _MM_REP
+    extra.parent.mkdir(parents=True)
+    extra.write_text((root / "app/b-service" / _MM_REP).read_text())
+    _, pf = UT.measure(root, _cfg(root), [_MM_B])
+    assert pf[_MM_B]["total"] == 100
+
+
+def test_one_unreadable_report_does_not_hide_the_others():
+    root = _mm()
+    (root / "app/a-common" / _MM_REP).write_bytes(b"\xff\xfe\xff")
+    found, pf = UT.measure(root, _cfg(root), [_MM_B])
+    assert found and pf[_MM_B]["pct"] == 5.0
+
+
+def _prepare_log(root, files):
+    logs = []
+    run = _run(candidates=files)
+    go_on = UT.prepare(run, root, root / ".harness", log=logs.append)
+    return go_on, run, "\n".join(logs)
+
+
+def test_unmeasured_classes_are_never_reported_as_meeting_the_target():
+    root = _mm(service_row=False)
+    go_on, run, log = _prepare_log(root, [_MM_A, _MM_B])
+    assert not go_on and run.status == "done"
+    assert "already meets" not in log
+    assert "1 of 2 file(s) in scope meet 90.0%" in log and "could NOT be measured" in log
+    assert f"- {_MM_B}" in log
+
+
+def test_all_measured_and_at_target_still_says_so():
+    root = _mm()
+    go_on, _, log = _prepare_log(root, [_MM_A])
+    assert not go_on and "every file in scope already meets 90.0%" in log
+
+
 def test_no_report_treats_everything_as_untested():
     root = _repo(JAVA)
     cfg = _cfg(root)
