@@ -299,3 +299,64 @@ def test_capability_layer_loads_only_the_kind_skill(tmp_path):
     text, man = sdk_runner._load_capability_layer(
         tmp_path, phase, skip_skills=("analyze-story",), add_skills=("analyze-bug",))
     assert [s.get("skill") for s in man["skills"]] == ["analyze-bug"]
+
+
+# ------------------------------------------- skills from config, code fallback
+def _cfg(tmp_path, yaml_text):
+    from config import HarnessConfig
+    hd = tmp_path / ".harness"
+    hd.mkdir(exist_ok=True)
+    (hd / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    return HarnessConfig.load(hd)
+
+
+def test_analysis_skills_engine_defaults(tmp_path):
+    cfg = _cfg(tmp_path, "manage_gitignore: false\n")
+    assert cfg.analysis_skills("bug") == ["analyze-bug"]
+    assert cfg.analysis_skills("story") == ["analyze-story"]
+
+
+def test_analysis_skills_from_config(tmp_path):
+    cfg = _cfg(tmp_path, "phase_skills:\n  bug_analysis: [team-bug]\n"
+                         "  story_analysis: [team-story]\n")
+    assert cfg.analysis_skills("bug") == ["team-bug"]
+    assert cfg.analysis_skills("story") == ["team-story"]
+
+
+def test_analysis_skills_key_absent_or_empty_falls_back(tmp_path):
+    # An older override that names neither key: engine defaults.
+    cfg = _cfg(tmp_path, "phase_skills:\n  context: [build-context]\n")
+    assert cfg.analysis_skills("story") == ["analyze-story"]
+    assert cfg.analysis_skills("bug") == ["analyze-bug"]
+    # Named but empty: the built-in skill.
+    cfg = _cfg(tmp_path, "phase_skills:\n  story_analysis: []\n  bug_analysis: []\n")
+    assert cfg.analysis_skills("story") == ["analyze-story"]
+    assert cfg.analysis_skills("bug") == ["analyze-bug"]
+
+
+def test_configured_story_skill_is_used_in_prompt_and_lists(tmp_path):
+    import sdk_runner
+    _cfg(tmp_path, "phase_skills:\n  story_analysis: [team-story]\n")
+    mine, theirs = sdk_runner._analysis_skill_lists(tmp_path, "story")
+    assert mine == ["team-story"] and theirs == ["analyze-bug"]
+    run = RunState(feature_id="OP014-38525", story=STORY, mode="analysis",
+                   current_phase="bug_analysis", analysis_kind="story")
+    text = sdk_runner._phase_instruction(phase_by_id("bug_analysis"), run, tmp_path)
+    assert "Use the team-story skill" in text
+
+
+def test_missing_analysis_skill_halts(tmp_path, monkeypatch):
+    """The runner stops before any model call when the kind's skill is not in
+    the toolkit — checked through the same lists the runner uses."""
+    import sdk_runner
+    _cfg(tmp_path, "phase_skills:\n  story_analysis: [team-story]\n")
+    sk = tmp_path / ".github" / "skills" / "analyze-bug"
+    sk.mkdir(parents=True)
+    (sk / "SKILL.md").write_text("---\nname: analyze-bug\n---\n# b\n", encoding="utf-8")
+    mine, theirs = sdk_runner._analysis_skill_lists(tmp_path, "story")
+    _, man = sdk_runner._load_capability_layer(
+        tmp_path, phase_by_id("bug_analysis"),
+        skip_skills=tuple(n for n in theirs if n not in mine), add_skills=tuple(mine))
+    loaded = {e.get("skill") for e in man["skills"]}
+    assert [n for n in mine if n not in loaded] == ["team-story"]
+    assert "analyze-bug" not in loaded

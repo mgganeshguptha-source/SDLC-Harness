@@ -187,10 +187,13 @@ check does not apply to such a run.
     path-scoped instruction (naming, error handling, reactive, OWASP).
   - Angular instructions use `applyTo src/app/**`, so Java `src/main/**` scopes
     would load none of them.
-- **`bug_analysis`** loads `analyze-bug` in `mode: bug-analysis` (or
-  `analysis`) and `analyze-story` in `mode: story-analysis`, whatever
-  `phase_skills` lists for it — never both. Both skills must exist in the
-  toolkit; a story analysis halts if `analyze-story` is missing.
+- **Analysis skills.** Both analysis kinds run the `bug_analysis` phase; the
+  mode picks the `phase_skills` key: `bug_analysis` for `mode: bug-analysis`
+  (or `analysis`), `story_analysis` for `mode: story-analysis`
+  (`story_analysis` is a skills key only, not a phase). A key that is absent
+  or empty falls back to the engine's built-in skill (`analyze-bug` /
+  `analyze-story`). The other kind's skills never load. A run halts before
+  any model call if a skill it needs is not in the toolkit.
 - **`manage_copilot_instructions`** — additions only; an edit removing more than
   10% of the file is reverted.
 - **`manage_gitignore`** — adds `.harness/*`, `!.harness/config.yaml`, `audit/`,

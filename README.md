@@ -178,7 +178,7 @@ apply unchanged. What differs:
 
 | | Bug analysis | Story analysis |
 |---|---|---|
-| Skill / template | `analyze-bug` | `analyze-story` (toolkit) |
+| Skill / template (`phase_skills` key) | `bug_analysis` → `analyze-bug` | `story_analysis` → `analyze-story` (empty/absent: these defaults) |
 | Story's contract line | required | not needed — finding the contracts is the analysis's job |
 | Contract dependencies table | required when 2+ repos | required for every repo, even one |
 | Sections the build reads | Fix options, Suggested code fix | Implementation options, Suggested implementation |
