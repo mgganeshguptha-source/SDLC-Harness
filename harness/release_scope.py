@@ -693,12 +693,16 @@ def decisions_for(doc_text: str, repo: str | None) -> dict:
             if not repo or short(d["repo"]) == short(repo)}
 
 
-def approved_doc_decisions(repo_root: Path, cfg, feature_id: str):
+def approved_doc_decisions(repo_root: Path, cfg, feature_id: str, run=None):
     """(document path, {file: decision} for THIS repo) for the build run, or
-    (None, {}) when there is no approved analysis in the story folder."""
+    (None, {}) when there is no approved analysis in the story folder. The run's
+    own story file comes first when it is a published analysis, whatever its name."""
     try:
         import analysis as _AN
         rel = _AN.doc_rel(cfg, feature_id)
+        own = getattr(run, "story_path", None)
+        if own and _AN.is_analysis_build(run) and (Path(repo_root) / own).is_file():
+            rel = str(own).replace("\\", "/")
     except Exception:
         return None, {}
     p = Path(repo_root) / rel

@@ -203,7 +203,12 @@ check does not apply to such a run.
   another repo) halts in every mode — if wrong, add `**Scope confirmed:** this
   repository` to the story. Start advisory; move to blocking once verdicts prove
   sound.
-- **`ac_gate`** — per-criterion verdicts from validation. Same advice.
+- **`ac_gate`** — per-criterion verdicts from validation. Same advice. With
+  `blocking`: NOT_MET goes to coding (`max_ac_retries`), then stops for a person; a
+  criterion with no verdict never goes to coding — validation runs once more for the
+  missing ones, then they go to the PR as unticked reviewer checks; no verdict on
+  anything stops the run. `advisory` never repeats or stops, but the PR checklist is
+  the same. `off` also skips the check that context kept every story criterion.
 - **`unverifiable_handling`** — UNVERIFIABLE means no evidence, not wrong code.
   `test_then_checklist` (recommended): "Resolve by: TEST" items go to
   unit_testing up to `max_unverifiable_test_retries`, the rest become an unticked

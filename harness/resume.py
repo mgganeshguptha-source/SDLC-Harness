@@ -101,6 +101,8 @@ def rewind(run: RunState, start_phase: str, log=print) -> RunState:
     run.scope_attempts = 0
     run.ac_attempts = 0
     run.ac_test_attempts = 0
+    run.ac_recheck = []
+    run.ac_recheck_attempts = 0
 
     # Per-phase iteration budgets for the target phase and everything after it;
     # phases before it keep their history.

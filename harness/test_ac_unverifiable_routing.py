@@ -10,6 +10,7 @@ coding (unless unverifiable_handling: loopback).
 
 Run:  python -m pytest harness/test_ac_unverifiable_routing.py -v
 """
+import re
 import tempfile
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def test_checklist_lists_every_remaining_unverifiable(tmp_path):
 
 
 def test_no_checklist_when_everything_verified(tmp_path):
-    ok = VALIDATION.split("### AC-2")[0].replace("INCONCLUSIVE", "PASS")
+    ok = re.sub(r"— UNVERIFIABLE", "— MET", VALIDATION).replace("INCONCLUSIVE", "PASS")
     assert PE.checklist_lines(_vr(tmp_path, ok)) == []
 
 

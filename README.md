@@ -129,7 +129,9 @@ where needed, and merges it into the story branch. The fix is a **separate build
 run** of the same `feature_id` (`mode: build`): it reads
 `<feature_id>-analysis.md` **as its story** (build mode looks for it before
 `<feature_id>-story.md` and `<feature_id>.md`; analysis and unit-test runs never
-read it, and it is never sent as an attachment). The bug report is left as the
+read it, and it is never sent as an attachment). The harness recognises an
+analysis by the "Analysed source" stamp it wrote into the document, not by the file
+name, so renaming it to `<feature_id>.md` changes nothing; do not remove the stamp. The bug report is left as the
 developer wrote it. The context, planning and coding prompts are told to make
 the suggested fix, use its acceptance criteria and respect its release-scope
 decisions. Deterministic checks back that up: the build run halts before
@@ -494,7 +496,12 @@ Each gate sits between phases and is enforced by the engine, not the model.
 - **AC conformance gate** — after the `validation` phase, reads
   `.harness/validation.md` and requires a verdict for every acceptance criterion:
   MET / NOT_MET / UNVERIFIABLE. Blocks only when `ac_gate: blocking`.
-  NOT_MET loops back to `coding`. UNVERIFIABLE never does (`unverifiable_handling`,
+  NOT_MET loops back to `coding` with the validator's evidence, up to
+  `max_ac_retries`, then stops for a person. **No verdict** means nobody checked the
+  criterion, not that the code is wrong, so it never goes to `coding`: validation
+  alone runs once more for the missing ids (before any NOT_MET is sent to `coding`),
+  and what is still missing goes to the PR as "not checked by the harness". No
+  verdict on any criterion stops the run. UNVERIFIABLE never loops to `coding` either (`unverifiable_handling`,
   default `test_then_checklist`): one the validator marks `Resolve by: TEST` goes to
   `unit_testing` to add a test; `MANUAL` ones, and anything still unverified, are
   listed in the PR as an unticked reviewer checklist, which the service repo's
@@ -506,6 +513,12 @@ Each gate sits between phases and is enforced by the engine, not the model.
   listed in the PR as checked by that repository's own run; untagged criteria
   belong to this repository. If every criterion is tagged for another
   repository, the run halts right after `context`.
+  **One list:** after `context`, the context file's criteria are the only ones the
+  later phases see; the harness puts the exact ids and text in each prompt and takes
+  the story's own list out. Right after `context` it checks that every numbered
+  story criterion is there, as itself or split (AC-3 → AC-3.1, AC-3.2): if not,
+  `context` runs once more, then the run stops before any code is written
+  (`ac_gate: off` skips the check).
 
 ### Advisory vs blocking
 
@@ -595,7 +608,7 @@ Flat package under `harness/`.
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase (build) or bug_analysis phase (analysis) asks for it, read-only, for that phase only; limit per run from `reference_repos_max` / `reference_repos_max_analysis` |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |
-| `tests_written.py` | #7: `unit_testing` must write a test or give a reason in `.harness/no-tests.md` |
+| `tests_written.py` | #7: `unit_testing` must write a test or give a reason in `.harness/no-tests.md`; on a resume, tests the story already has count |
 | `scope_gate.py` | #20: a story that belongs to another repository (SCOPE_MISMATCH) halts after context in every `blocker_gate` mode |
 | `classpath_check.py` | Checks a flagged external class against the module's real compile classpath before the run halts. A class inherited from a parent POM or pulled in transitively is cleared and the run continues; only a class genuinely absent halts. Needs `runs_build: true`; when the classpath cannot be resolved nothing is cleared |
 | `contracts.py` | The pinned exit-code contract the orchestrator speaks |
@@ -607,7 +620,7 @@ Flat package under `harness/`.
 | `clarification.py` | The context gate (clarifications + feasibility) |
 | `review.py` | The code-review gate (parses the independent reviewer's verdict) |
 | `validation.py` | The test/coverage validation gate; the harness shells out to the configured test command after `unit_testing` — the harness runs the tests, not the agent; on a red build it attaches failing-test detail from surefire reports (Maven) or `build/test-results` XML (Gradle) |
-| `ac_validation.py` | The AC conformance gate; reads `.harness/validation.md` after the `validation` phase and judges each acceptance criterion |
+| `ac_validation.py` | The AC conformance gate; reads `.harness/validation.md` after the `validation` phase and judges each acceptance criterion; the one criteria list given to every phase after `context`, the check that context dropped none of the story's, and the validation re-run for missing verdicts |
 | `halt_gates.py` | The closed vocabulary of reasons a run may stop |
 | `blocked.py` | Lets a phase declare a change it is not permitted to make, and halt cleanly |
 | `resume.py` | Re-enters a halted run at a chosen phase without redoing passed phases |

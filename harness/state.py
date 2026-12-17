@@ -135,6 +135,12 @@ class RunState:
     # how many times an UNVERIFIABLE criterion sent work to unit_testing to add
     # a test (unverifiable_handling: test_then_checklist). Separate budget.
     ac_test_attempts: int = 0
+    # Validation-only re-run for criteria that came back with NO verdict. A
+    # missing verdict means nobody checked, not that the code is wrong, so it
+    # never goes to coding. ac_recheck: the ids the next validation pass rules on
+    # (empty = all of them); the attempts count is per validation round.
+    ac_recheck: list = field(default_factory=list)
+    ac_recheck_attempts: int = 0
     # how many times the code-review gate has failed and looped back to coding
     # (independent budget from validation and coverage retries).
     review_attempts: int = 0
