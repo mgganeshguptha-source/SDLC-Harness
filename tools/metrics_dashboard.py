@@ -10,6 +10,12 @@ any browser and circulated.
 USAGE
     python tools/metrics_dashboard.py <input_dir> [-o dashboard.html] [--csv runs.csv]
         [--nano-per-credit 1e9] [--usd-per-credit 0.01]
+        [--tags story-tags.csv] [--blended-rate 50]
+
+    --tags         optional CSV the team keeps by hand, one row per story and type
+                   of work (see TAG_COLUMNS). It adds sprint, release, manual
+                   effort and review findings to the Value & KPIs tab.
+    --blended-rate USD per hour used to value effort. Changeable on the page too.
 
     <input_dir>  a folder holding metrics JSON files copied from one or more
                  service repos. It is searched recursively, so any layout works
@@ -94,6 +100,74 @@ def phase_names(doc):
 
 def close(part, total):
     return total > 0 and abs(part - total) <= TOLERANCE * total
+
+
+# Hand-kept tag file (CSV). Header names are case-insensitive; only story and
+# type are required. One row per story and type of work.
+TAG_COLUMNS = [
+    "story", "type", "sprint", "release_month",   # "release" accepted as an alias
+    "manual_effort_hours",        # planned effort to do this WITHOUT the harness
+    "dev_hours_with_harness",     # people's time with the harness: story writing,
+                                  # answering clarifications, PR review, fixes
+    "issues_found_in_pr_review",  # issues a reviewer found in the harness PR before merge
+    "defects_found_later",        # defects raised later against the merged change
+]
+TAG_TYPES = {
+    "build": "build", "build story": "build", "build_story": "build",
+    "bug_analysis": "bug_analysis", "bug analysis": "bug_analysis", "bug-analysis": "bug_analysis",
+    "story_analysis": "story_analysis", "story analysis": "story_analysis",
+    "story-analysis": "story_analysis",
+    "unit_test": "unit_test", "unit test": "unit_test", "unit-test": "unit_test",
+    "unit testing": "unit_test", "unit_testing": "unit_test",
+}
+TAG_NUMBERS = ("manual_effort_hours", "dev_hours_with_harness",
+               "issues_found_in_pr_review", "defects_found_later")
+
+
+def load_tags(path):
+    """Read the tag CSV. Returns (rows, problems). Bad rows are reported, not fatal."""
+    rows, problems, seen = [], [], set()
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames:
+                return [], ["tag file is empty"]
+            names = {(n or "").strip().lower().replace(" ", "_"): n for n in reader.fieldnames}
+            if "story" not in names or "type" not in names:
+                return [], ["tag file needs at least the columns story and type"]
+            for line, raw in enumerate(reader, start=2):
+                get = lambda key: (raw.get(names[key]) or "").strip() if key in names else ""
+                story = get("story")
+                if not story:
+                    continue
+                wtype = TAG_TYPES.get(get("type").lower())
+                if not wtype:
+                    problems.append("line %d: unknown type '%s' (use build, bug_analysis, "
+                                    "story_analysis or unit_test)" % (line, get("type")))
+                    continue
+                key = (story.upper(), wtype)
+                if key in seen:
+                    problems.append("line %d: %s / %s appears twice; the first row is used"
+                                    % (line, story, wtype))
+                    continue
+                seen.add(key)
+                row = {"story": story, "type": wtype,
+                       "sprint": get("sprint"),
+                       "release": get("release_month") or get("release")}
+                for col in TAG_NUMBERS:
+                    text = get(col).lower().replace("hrs", "").replace("hours", "").replace("h", "").strip()
+                    if not text:
+                        row[col] = None
+                        continue
+                    try:
+                        row[col] = float(text)
+                    except ValueError:
+                        row[col] = None
+                        problems.append("line %d: %s is not a number ('%s')" % (line, col, get(col)))
+                rows.append(row)
+    except OSError as exc:
+        return [], ["tag file could not be read: %s" % exc]
+    return rows, problems
 
 
 def cost_of(doc, total_nano, nano_per_credit, usd_per_credit):
@@ -269,7 +343,8 @@ def write_csv(runs, path):
             ])
 
 
-def build_html(runs, skipped, unreadable, title):
+def build_html(runs, skipped, unreadable, title, tags=None, tag_problems=None,
+               blended_rate=None, tag_source=""):
     phases = list(CANONICAL_PHASES)
     for r in runs:
         for name in r["ph"]:
@@ -283,8 +358,11 @@ def build_html(runs, skipped, unreadable, title):
         "skipped": skipped,
         "unreadable": unreadable,
         "schemas": sorted({str(r["schema"]) for r in runs}),
+        "rate": blended_rate,
+        "tagSource": tag_source,
+        "tagProblems": tag_problems or [],
     }
-    payload = json.dumps({"meta": meta, "runs": runs}, ensure_ascii=True)
+    payload = json.dumps({"meta": meta, "runs": runs, "tags": tags or []}, ensure_ascii=True)
     payload = payload.replace("</", "<\\/")
     return TEMPLATE.replace("__TITLE__", html_escape(title)).replace("/*__DATA__*/null", payload)
 
@@ -339,7 +417,10 @@ section.full{margin-bottom:16px}
 table.types{margin:0}
 table.types td,table.types th{padding:9px 12px}
 table.types tr.total td{font-weight:bold;border-top:2px solid var(--axis)}
-table.types td.lab{color:var(--ink);font-weight:bold}
+table.types td.lab{color:var(--ink);font-weight:bold;white-space:nowrap}
+#vTypes th,#vTrend th{white-space:normal;vertical-align:bottom}
+#vTiles{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
+#vItems{font-size:12.5px} #vItems th,#vItems td{padding:7px 8px}
 table.types td.lab small,table.types td small{display:block;font-weight:normal;color:var(--muted);font-size:12px}
 button.cnt{font:inherit;color:var(--accent);background:none;border:0;padding:2px 6px;margin:-2px -6px;border-radius:4px;cursor:pointer;font-variant-numeric:tabular-nums;text-decoration:underline;text-decoration-color:var(--axis);text-underline-offset:3px}
 button.cnt:hover{background:var(--panel)} button.cnt.sel{background:var(--navy);color:#fff;text-decoration:none}
@@ -356,6 +437,20 @@ td.reason{overflow-wrap:anywhere;min-width:32ch}
 .tile small{display:block;font-size:12px;color:var(--muted);margin-top:2px;min-height:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;margin-bottom:16px}
 section{border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}
+nav.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 4px}
+nav.tabs button{font:bold 15px var(--font);color:var(--navy);background:#fff;border:2px solid var(--navy);border-radius:8px;padding:10px 22px;cursor:pointer;min-width:170px}
+nav.tabs button:hover{background:var(--panel)}
+nav.tabs button[aria-selected="true"]{background:var(--navy);color:#fff}
+.filters label.off{opacity:.5}
+.ratebar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:16px 0 0;padding:10px 14px;background:var(--panel);border-radius:8px;font-size:13px;color:var(--ink-2)}
+.ratebar input{font:14px var(--font);width:90px;padding:5px 8px;border:1px solid var(--axis);border-radius:6px}
+.ratebar input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+tr.hl td{background:#eaf1fd}
+td.neg{color:var(--bad)} td.pos{color:var(--good)}
+.funnel{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin:0 0 14px}
+.funnel div{background:var(--panel);border-radius:6px;padding:10px 12px;border-left:4px solid var(--accent)}
+.funnel div.l2{border-left-color:var(--wait)} .funnel div.l3{border-left-color:var(--bad)}
+.funnel b{display:block;font-size:22px;color:var(--ink)} .funnel span{font-size:12.5px;color:var(--ink-2)} .funnel small{display:block;font-size:12px;color:var(--muted)}
 h2{font-size:16px;margin:0 0 2px;color:var(--navy)}
 .sub{font-size:12.5px;color:var(--muted);margin:0 0 14px}
 h3{font-size:13px;margin:16px 0 8px;color:var(--ink-2)}
@@ -401,9 +496,16 @@ button.tog span{display:inline-block;width:14px}
   </div>
   <div class="filters">
     <label for="fRepo">Repository<select id="fRepo"></select></label>
-    <label for="fMonth">Month<select id="fMonth"></select></label>
+    <label for="fSprint">Sprint<select id="fSprint" data-pt="sprint"></select></label>
+    <label for="fRelease">Release month<select id="fRelease" data-pt="release"></select></label>
+    <label for="fMonth">Month<select id="fMonth" data-pt="month"></select></label>
   </div>
 </header>
+<nav class="tabs" role="tablist">
+  <button type="button" role="tab" id="tabBtnRuns" data-tab="runs" aria-selected="true">Run insights</button>
+  <button type="button" role="tab" id="tabBtnValue" data-tab="value" aria-selected="false">Value &amp; KPIs</button>
+</nav>
+<div id="tabRuns">
 
 <div class="tiles cost3" id="tiles"></div>
 
@@ -485,6 +587,42 @@ button.tog span{display:inline-block;width:14px}
   <div class="showing" id="showing"></div>
   <div class="scroll"><table id="stories"></table></div>
 </section>
+</div>
+
+<div id="tabValue" hidden>
+  <div class="ratebar">
+    <label for="rate">Blended rate (USD per hour)</label>
+    <input id="rate" type="number" min="0" step="1" inputmode="decimal">
+    <span id="rateNote"></span>
+  </div>
+  <div class="tiles" id="vTiles"></div>
+
+  <section class="full">
+    <h2>Cost avoidance by type of work</h2>
+    <p class="sub">Completed items that have manual effort in the tag file. Effort with the harness = harness run time + people's time with the harness. Value = hours saved &times; blended rate; net = value &minus; estimated AI cost.</p>
+    <div class="scroll"><table class="types" id="vTypes"></table></div>
+    <p class="sub" id="vMissing" style="margin:10px 0 0"></p>
+  </section>
+
+  <section class="full">
+    <h2 id="vTrendH">By period</h2>
+    <p class="sub">Follows the period filter you chose: by sprint, release month or month (by sprint when none is chosen). Every value is listed for the repository shown, and the one you selected is highlighted. Story readiness = share of items whose runs raised no clarification questions.</p>
+    <div class="scroll"><table class="types" id="vTrend"></table></div>
+  </section>
+
+  <section class="full">
+    <h2>Where issues were found</h2>
+    <p class="sub">Inside the run, the harness gates send work back (loopbacks). After the run, issues come from the tag file: found by a reviewer in the harness pull request, or raised as defects after merge. A blank cell in the tag file shows as —, not 0.</p>
+    <div class="funnel" id="vFunnel"></div>
+    <div class="scroll"><table class="types" id="vQual"></table></div>
+  </section>
+
+  <section class="full">
+    <h2>Items</h2>
+    <p class="sub">One row per story and type of work (all repositories together, as the tag file has one row per story and type).</p>
+    <div class="scroll"><table id="vItems"></table></div>
+  </section>
+</div>
 
 <ul class="notes" id="notes"></ul>
 </div>
@@ -523,6 +661,20 @@ const ETF=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'num
 function et(iso){if(!iso)return null;const d=new Date(iso);if(isNaN(d))return null;const p={};ETF.formatToParts(d).forEach(x=>p[x.type]=x.value);
   return {day:p.year+'-'+p.month+'-'+p.day,full:p.year+'-'+p.month+'-'+p.day+' '+p.hour+':'+p.minute+' '+p.timeZoneName}}
 RUNS.forEach(r=>{const e=et(r.t);if(e){r.d=e.day;r.tt=e.full}else{r.tt=r.t}});
+// Hand-kept tags: one row per story and type of work.
+const TAGS={};(DATA.tags||[]).forEach(t=>{TAGS[t.story.toUpperCase()+'|'+t.type]=t});
+const tagOf=(f,wt)=>TAGS[String(f).toUpperCase()+'|'+wt]||null;
+const UNTAGGED='Untagged';
+RUNS.forEach(r=>{const t=tagOf(r.f,r.wt);r.sprint=t&&t.sprint||UNTAGGED;r.release=t&&t.release||UNTAGGED;r.month=(r.d||'').slice(0,7)});
+// One period filter at a time: sprint, release month or month.
+const PERIOD={sprint:'Sprint',release:'Release month',month:'Month'};
+const PSEL={sprint:'fSprint',release:'fRelease',month:'fMonth'};
+// The active period filter: {pt, pval}; pval '' when none is chosen.
+function activePeriod(){for(const pt in PSEL){const v=$(PSEL[pt]).value;if(v)return {pt,pval:v}}return {pt:'',pval:''}}
+// Breakdown table follows the active filter; with none, sprint if the tag file gave any, else month.
+function breakdownType(pt){if(pt)return pt;return (DATA.tags||[]).length?'sprint':'month'}
+const pv=(r,pt)=>pt==='month'?r.month:(pt==='sprint'?r.sprint:r.release);
+const pLabel=(pt,v)=>pt==='month'&&v?monthName(v):v;
 // The tile the reader selected: it limits the Stories table to what the tile counts.
 // story: a test on a story (its latest run decides). run: a test on a single run.
 const WHICH={all:['attempted',s=>true],done:['completed',s=>s.last.st==='done'],open:['not finished',s=>s.last.st!=='done']};
@@ -533,7 +685,12 @@ function fill(sel,opts){sel.innerHTML=opts.map(o=>`<option value="${esc(o[0])}">
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const monthName=m=>(MONTHS[parseInt(m.slice(5,7),10)-1]||m)+' '+m.slice(0,4);
 fill($('fRepo'),[['','All repositories']].concat([...new Set(RUNS.map(r=>r.repo))].sort().map(r=>[r,short(r)])));
-fill($('fMonth'),[['','All months']].concat([...new Set(RUNS.map(r=>r.d.slice(0,7)).filter(Boolean))].sort().map(m=>[m,monthName(m)])));
+function periodValues(pt){const vs=[...new Set(RUNS.map(r=>pv(r,pt)).filter(Boolean))];
+  return vs.filter(v=>v!==UNTAGGED).sort().concat(vs.includes(UNTAGGED)?[UNTAGGED]:[])}
+for(const pt in PSEL){fill($(PSEL[pt]),[['','All '+PERIOD[pt].toLowerCase()+'s']].concat(periodValues(pt).map(v=>[v,pLabel(pt,v)])))}
+// Choosing a value in one period filter clears and locks the other two; "All" unlocks them.
+function syncPeriods(changed){const on=$(PSEL[changed]).value!=='';
+  for(const pt in PSEL){if(pt===changed)continue;const el=$(PSEL[pt]);if(on)el.value='';el.disabled=on;el.parentElement.classList.toggle('off',on)}}
 $('title').textContent=META.title;
 
 function bars(el,rows,fmt){
@@ -546,8 +703,8 @@ function rateText(runs){const seen={};runs.forEach(r=>{if(r.npc){const k=Number(
 function topKey(counts){let best='',n=0;for(const k in counts){if(counts[k]>n){n=counts[k];best=k}}return best}
 
 function render(){
-  const repo=$('fRepo').value, month=$('fMonth').value;
-  const runs=RUNS.filter(r=>(!repo||r.repo===repo)&&(!month||r.d.slice(0,7)===month));
+  const repo=$('fRepo').value, ap=activePeriod(), pt=ap.pt, pval=ap.pval;
+  const runs=RUNS.filter(r=>(!repo||r.repo===repo)&&(!pval||pv(r,pt)===pval));
   const by={}, order=[];
   runs.forEach(r=>{const k=r.repo+'|'+r.f+'|'+r.wt;if(!by[k]){by[k]=[];order.push(k)}by[k].push(r)});
   const stories=order.map(k=>{
@@ -630,9 +787,9 @@ function render(){
     [aRun==null?'—':dur(aRun),'Average time per run ('+plural(tr.length,'run')+')'],
     [aDone==null?'—':dur(aDone),'Average time to complete an item, all attempts ('+plural(ti.length,'item')+')']
   ].map(x=>`<div><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>`).join(''):'';
-  const pt={},pc={};
-  tr.forEach(r=>r.ph.forEach(p=>{if(r.pd[p]){pt[p]=(pt[p]||0)+r.pd[p];pc[p]=(pc[p]||0)+1}}));
-  bars($('time'),PH.filter(p=>pc[p]).map(p=>({k:p,v:pt[p]/pc[p]})),v=>dur(v));
+  const ptm={},pcn={};
+  tr.forEach(r=>r.ph.forEach(p=>{if(r.pd[p]){ptm[p]=(ptm[p]||0)+r.pd[p];pcn[p]=(pcn[p]||0)+1}}));
+  bars($('time'),PH.filter(p=>pcn[p]).map(p=>({k:p,v:ptm[p]/pcn[p]})),v=>dur(v));
 
   const runF=null;
   const shown=!sel?stories:stories.filter(s=>(!sel.t||s.wt===sel.t)&&WHICH[sel.w][1](s));
@@ -646,8 +803,9 @@ function render(){
   const bad=runs.filter(r=>r.ok===false).length, nototal=runs.filter(r=>r.ok===null).length;
   const notes=[
     'Cost is an ESTIMATE: the nano-AIU the Copilot SDK reported, converted to AI credits and USD. The nano-AIU-to-credit rate is inferred from sample runs and is not documented by GitHub. Reconcile with the organisation\'s Copilot billing report before quoting it as spend. Rates used: '+rateText(runs)+'.',
-    'Completed on the first run and average runs count completed items only, using the runs shown (a month filter can hide earlier runs of an item). Developers are counted, never ranked.',
-    'All dates and times are US Eastern (EST, or EDT in summer). The month filter uses Eastern dates.',
+    'Completed on the first run and average runs count completed items only, using the runs shown (a period filter can hide earlier runs of an item). Developers are counted, never ranked.',
+    'All dates and times are US Eastern (EST, or EDT in summer). The month filter uses Eastern dates. Only one period filter (sprint, release month or month) applies at a time. Sprint and release month come from the tag file; stories not in it are Untagged.',
+    'Value figures are ESTIMATES: manual effort and people\'s time come from the tag file; hours saved = manual effort − (harness run time + people\'s time); value = hours saved × blended rate; net = value − estimated AI cost.',
     'An item is one story (feature id) in one repository for one type of work, judged by its latest run: completed when that run finished. A bug that was analysed and then fixed appears twice, once as Bug analysis and once as Build story.',
     'Story cost is the sum of its runs. A story is completed when its latest run finished with status done; the AC verdict is shown separately. ↻ marks a resumed run.',
     'Time taken is the whole workflow run, start to finish, so it is longer than the sum of phase times. A story\'s time taken adds up all its runs.',
@@ -661,8 +819,88 @@ function render(){
   const nOldA=runs.filter(r=>r.wt==='bug_analysis'&&!r.akind).length;
   if(nOldA){notes.push(plural(nOldA,'analysis run')+' came from metrics files that do not record the kind of analysis, and are counted as Bug analysis.')}
   if(nNone){notes.push(plural(nNone,'run')+' had no cost figure (no usage reported, or the estimate is switched off in the repo config) and show —.')}
+  if(DATA.tags&&DATA.tags.length){notes.push('Tag file: '+(META.tagSource||'tags')+', '+plural(DATA.tags.length,'row')+'. Sprint and release come from it; runs of a story and type not in it show as Untagged.')}
+  else{notes.push('No tag file was supplied, so sprint, release, manual effort and review findings are empty and every run shows as Untagged.')}
+  (META.tagProblems||[]).forEach(x=>notes.push('Tag file: '+x));
   $('notes').innerHTML=notes.map(n=>'<li>'+esc(n)+'</li>').join('');
+  renderValue(runs,repo,pt,pval);
 }
+
+// ---------- Value & KPIs tab ----------
+const hrs=h=>h==null?'—':(Math.round(h*10)/10).toLocaleString('en-US')+' h';
+const num0=n=>Number(n).toLocaleString('en-US');
+const big=n=>n==null?'—':(n>=1e9?f1(n/1e9)+' B':n>=1e6?f1(n/1e6)+' M':n>=1e3?f1(n/1e3)+' K':num0(n));
+let RATE=META.rate;
+try{const v=parseFloat(localStorage.getItem('harnessRate'));if(v>0&&!META.rate)RATE=v}catch(e){}
+// Items for value: story + type across repositories (the tag file's grain).
+function valueItems(runs){
+  const by={},order=[];
+  runs.forEach(r=>{const k=String(r.f).toUpperCase()+'|'+r.wt;if(!by[k]){by[k]=[];order.push(k)}by[k].push(r)});
+  return order.map(k=>{const rs=by[k],t=tagOf(rs[0].f,rs[0].wt);
+    // Done when the latest run in every repository it ran in finished.
+    const latest={};rs.forEach(r=>{latest[r.repo]=r});
+    const done=Object.keys(latest).every(x=>latest[x].st==='done');
+    const runH=rs.reduce((a,r)=>a+(r.dur||0),0)/3600, ai=sumN(rs,r=>r.usd);
+    const man=t?t.manual_effort_hours:null, dev=t?t.dev_hours_with_harness:null;
+    const withH=runH+(dev||0), saved=man!=null?man-withH:null;
+    const value=saved!=null&&RATE?saved*RATE:null, net=value!=null?value-(ai||0):null;
+    return {k,f:rs[0].f,wt:rs[0].wt,rs,t,done,repos:Object.keys(latest),runH,dev,man,withH,saved,ai,value,net,
+      clar:rs.some(r=>r.cl>0||r.st==='needs_input'),
+      lb:rs.reduce((a,r)=>a+Object.keys(r.lb).reduce((x,y)=>x+r.lb[y],0),0),
+      rev:t?t.issues_found_in_pr_review:null,later:t?t.defects_found_later:null}});
+}
+function renderValue(runs,repo,pt,pval){
+  $('rate').value=RATE||'';
+  $('rateNote').textContent=RATE?'Used for every value figure below. Change it to recalculate.':'Enter a rate to see value figures.';
+  const items=valueItems(runs), done=items.filter(i=>i.done);
+  const devs=new Set(runs.map(r=>r.actor).filter(Boolean)).size;
+  const spend=sumN(runs,r=>r.usd), tok=sumN(runs,r=>r.tokens);
+  const valued=done.filter(i=>i.man!=null);
+  const netAll=RATE?sumN(valued,i=>i.net):null, savedAll=sumN(valued,i=>i.saved);
+  $('vTiles').innerHTML=[
+    ['',devs,devs===1?'Active user':'Active users','people who triggered runs'],
+    ['',big(tok),'Tokens used','input + output, all runs'],
+    ['cost',usd(spend),'Est. token spend','every run: finished, halted and stopped'],
+    ['cost',devs?usd(spend==null?null:spend/devs):'—','Est. token cost per developer','spend ÷ active users'],
+    ['good',hrs(savedAll),'Hours saved',valued.length?'on '+plural(valued.length,'completed item')+' with manual effort':'no completed item has manual effort'],
+    ['good',RATE?usd(netAll):'—','Est. net cost avoidance',RATE?'at $'+RATE+'/h, after estimated AI cost':'enter a blended rate']
+  ].map(t=>`<div class="tile ${t[0]}"><b>${t[1]}</b><span>${t[2]}</span><small>${esc(t[3])}</small></div>`).join('');
+
+  // Cost avoidance by type
+  const row=(label,its,total)=>{const v=its.filter(i=>i.man!=null);
+    const n=sumN(v,i=>i.net);
+    return `<tr${total?' class="total"':''}><td class="lab">${esc(label)}</td><td class="n">${its.length}</td><td class="n">${v.length}</td><td class="n">${hrs(sumN(v,i=>i.man))}</td><td class="n">${hrs(sumN(v,i=>i.runH))}</td><td class="n">${hrs(sumN(v,i=>i.dev||0))}</td><td class="n">${hrs(sumN(v,i=>i.saved))}</td><td class="n">${RATE?usd(sumN(v,i=>i.value)):'—'}</td><td class="n">${usd(sumN(v,i=>i.ai))}</td><td class="n ${n!=null&&n<0?'neg':''}">${RATE?usd(n):'—'}</td></tr>`};
+  $('vTypes').innerHTML='<tr><th>Type</th><th class="n">Completed</th><th class="n">With manual effort</th><th class="n">Manual effort</th><th class="n">Harness run time</th><th class="n">People\'s time with harness</th><th class="n">Hours saved</th><th class="n">Value of hours saved</th><th class="n">Est. AI cost</th><th class="n">Est. net cost avoidance</th></tr>'+
+    TYPES.map(t=>{const its=done.filter(i=>i.wt===t[0]);return its.length?row(t[1],its,false):''}).join('')+row('All types',done,true);
+  const miss=done.filter(i=>i.man==null).length;
+  $('vMissing').textContent=miss?plural(miss,'completed item')+' have no manual effort in the tag file and are left out of the value figures.':'';
+
+  // By period: all periods of the chosen kind, repository filter only.
+  const pr=RUNS.filter(r=>!repo||r.repo===repo);
+  const bt=breakdownType(pt);
+  $('vTrendH').textContent='By '+PERIOD[bt].toLowerCase();
+  $('vTrend').innerHTML='<tr><th>'+PERIOD[bt]+'</th><th class="n">Items attempted</th><th class="n">Completed</th><th class="n">Story readiness</th><th class="n">Est. AI cost</th><th class="n">Est. AI cost per completed item</th><th class="n">Hours saved</th><th class="n">Est. net cost avoidance</th></tr>'+
+    periodValues(bt).map(v=>{const its=valueItems(pr.filter(r=>pv(r,bt)===v));if(!its.length)return'';const dn=its.filter(i=>i.done),vd=dn.filter(i=>i.man!=null);
+      const ready=its.filter(i=>!i.clar).length, ai=sumN(its,i=>i.ai), aiDone=sumN(dn,i=>i.ai);
+      return `<tr${pt===bt&&v===pval?' class="hl"':''}><td class="lab">${esc(pLabel(bt,v))}</td><td class="n">${its.length}</td><td class="n">${dn.length}</td><td class="n">${Math.round(ready/its.length*100)}% <small>${ready} of ${its.length}</small></td><td class="n">${usd(ai)}</td><td class="n">${dn.length?usd(aiDone==null?null:aiDone/dn.length):'—'}</td><td class="n">${hrs(sumN(vd,i=>i.saved))}</td><td class="n">${RATE?usd(sumN(vd,i=>i.net)):'—'}</td></tr>`}).join('');
+
+  // Where issues were found
+  const L=sumN(items,i=>i.lb)||0, R=sumN(items,i=>i.rev), D=sumN(items,i=>i.later);
+  $('vFunnel').innerHTML=[
+    ['',L,'Caught inside the run','gate loopbacks (review, coverage, criteria)'],
+    ['l2',R==null?'—':R,'Found in PR review','from the tag file, before merge'],
+    ['l3',D==null?'—':D,'Found after merge','defects, from the tag file']
+  ].map(x=>`<div class="${x[0]}"><b>${x[1]}</b><span>${x[2]}</span><small>${x[3]}</small></div>`).join('');
+  $('vQual').innerHTML='<tr><th>Type</th><th class="n">Completed</th><th class="n">Caught inside the run</th><th class="n">Found in PR review</th><th class="n">Found after merge</th></tr>'+
+    TYPES.map(t=>{const its=done.filter(i=>i.wt===t[0]);if(!its.length)return'';const r=sumN(its,i=>i.rev),d=sumN(its,i=>i.later);
+      return `<tr><td class="lab">${esc(t[1])}</td><td class="n">${its.length}</td><td class="n">${its.reduce((a,i)=>a+i.lb,0)}</td><td class="n">${r==null?'—':r}</td><td class="n">${d==null?'—':d}</td></tr>`}).join('');
+
+  // Items
+  $('vItems').innerHTML=items.length?'<tr><th>Story</th><th>Type</th><th>Sprint</th><th>Release month</th><th>Status</th><th class="n">Manual effort</th><th class="n">Run time</th><th class="n">People\'s time</th><th class="n">Hours saved</th><th class="n">Est. AI cost</th><th class="n">Est. net cost avoidance</th><th class="n">PR review issues</th><th class="n">Defects after merge</th></tr>'+
+    items.map(i=>`<tr><td class="nw">${esc(i.f)}</td><td class="nw">${esc(TYPE_NAME[i.wt]||i.wt)}</td><td class="nw">${esc(i.t&&i.t.sprint||UNTAGGED)}</td><td class="nw">${esc(i.t&&i.t.release||UNTAGGED)}</td><td>${i.done?'<span class="pill done">✓ Completed</span>':'<span class="pill needs_input">Not finished</span>'}</td><td class="n">${hrs(i.man)}</td><td class="n">${hrs(i.runH)}</td><td class="n">${hrs(i.dev)}</td><td class="n">${i.done?hrs(i.saved):'—'}</td><td class="n">${usd(i.ai)}</td><td class="n ${i.done&&i.net!=null&&i.net<0?'neg':''}">${i.done&&RATE?usd(i.net):'—'}</td><td class="n">${i.rev==null?'—':i.rev}</td><td class="n">${i.later==null?'—':i.later}</td></tr>`).join(''):'<tr><td class="empty">No items in this selection.</td></tr>';
+}
+function showTab(t){const v=t==='value';$('tabRuns').hidden=v;$('tabValue').hidden=!v;
+  $('tabBtnRuns').setAttribute('aria-selected',String(!v));$('tabBtnValue').setAttribute('aria-selected',String(v))}
 
 $('types').addEventListener('click',e=>{const b=e.target.closest('button.cnt');if(!b||b.disabled)return;
   const n={t:b.dataset.t,w:b.dataset.w};sel=sel&&sel.t===n.t&&sel.w===n.w?null:n;render();
@@ -670,7 +908,11 @@ $('types').addEventListener('click',e=>{const b=e.target.closest('button.cnt');i
 $('timeTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tt]');if(!b||b.disabled)return;timeType=b.dataset.tt;render()});
 $('showing').addEventListener('click',e=>{if(e.target.id==='clearSel'){sel=null;render()}});
 $('fRepo').addEventListener('change',render);
-$('fMonth').addEventListener('change',render);
+for(const pt in PSEL){$(PSEL[pt]).addEventListener('change',()=>{syncPeriods(pt);render()})}
+document.querySelector('nav.tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;showTab(b.dataset.tab);try{history.replaceState(null,'','#'+b.dataset.tab)}catch(x){location.hash=b.dataset.tab}});
+$('rate').addEventListener('input',()=>{const v=parseFloat($('rate').value);RATE=v>0?v:null;try{if(RATE)localStorage.setItem('harnessRate',String(RATE))}catch(e){}
+  const ap=activePeriod(),pt=ap.pt,pval=ap.pval,repo=$('fRepo').value;renderValue(RUNS.filter(r=>(!repo||r.repo===repo)&&(!pval||pv(r,pt)===pval)),repo,pt,pval)});
+showTab(location.hash==='#value'?'value':'runs');
 $('stories').addEventListener('click',e=>{const b=e.target.closest('button.tog');if(!b)return;const k=b.dataset.k;if(openRows.has(k)){openRows.delete(k)}else{openRows.add(k)}render()});
 const tip=$('tip');
 document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]');
@@ -698,6 +940,11 @@ def main(argv=None):
     parser.add_argument("--usd-per-credit", type=float, default=DEFAULT_USD_PER_CREDIT,
                         help="USD per AI credit, used only for records without stored cost. "
                              "Default 0.01, as the engine.")
+    parser.add_argument("--tags", default=None,
+                        help="optional CSV with sprint, release, manual effort and review "
+                             "findings per story and type of work")
+    parser.add_argument("--blended-rate", type=float, default=None,
+                        help="USD per hour used to value effort (can be changed on the page)")
     args = parser.parse_args(argv)
 
     if not os.path.isdir(args.input_dir):
@@ -710,8 +957,17 @@ def main(argv=None):
         print("ERROR: no run-metrics JSON files found under %s" % args.input_dir, file=sys.stderr)
         return 1
 
+    tags, tag_problems = [], []
+    if args.tags:
+        if os.path.isfile(args.tags):
+            tags, tag_problems = load_tags(args.tags)
+        else:
+            tag_problems = ["tag file not found: %s" % args.tags]
+    rate = args.blended_rate if args.blended_rate and args.blended_rate > 0 else None
+
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(build_html(runs, skipped, unreadable, args.title))
+        handle.write(build_html(runs, skipped, unreadable, args.title, tags, tag_problems,
+                                rate, os.path.basename(args.tags) if args.tags else ""))
     if args.csv:
         write_csv(runs, args.csv)
 
@@ -728,6 +984,10 @@ def main(argv=None):
         print("[dashboard]   unreadable: %s" % item)
     for r in not_reconciled:
         print("[dashboard]   phase usage does not add up to run total: %s" % r["src"])
+    if args.tags:
+        print("[dashboard] tags: %d rows from %s" % (len(tags), args.tags))
+        for item in tag_problems:
+            print("[dashboard]   tag file: %s" % item)
     if args.csv:
         print("[dashboard] csv -> %s" % args.csv)
     return 0
