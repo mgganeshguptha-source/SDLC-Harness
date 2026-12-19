@@ -2369,6 +2369,39 @@ class StateMachine:
         doc = AN.workspace_doc(self.repo_root)
         questions = AN.scan(doc)
         _kind = AN.run_kind(run)
+        # ---- VERDICT (bug analysis) ----
+        # Defect / Not a defect / Not established. The final form of
+        # 'Not established' is published instead of halting again: the bug
+        # report declares the evidence unavailable, or the clarification-round
+        # limit is reached (analysis.final_form).
+        try:
+            _cfgv = _HCan.load(self.harness_dir)
+            _max_rounds = int(getattr(_cfgv, "analysis_max_clarification_rounds", 2) or 0)
+        except Exception:
+            _max_rounds = 2
+        _final, _final_why = AN.final_form(run, _max_rounds)
+        try:
+            _vtext = doc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            _vtext = ""
+        _verdict = AN.verdict(_vtext) if _kind == AN.KIND_BUG else None
+        if questions and _final and _verdict == AN.VERDICT_NOT_ESTABLISHED:
+            self.log(f"  [verdict] Not established (final form: {_final_why}) — "
+                     f"published with {len(questions)} open evidence item(s) instead "
+                     f"of halting again")
+            questions = []
+        elif questions and _final:
+            run.completed_phases = [p for p in run.completed_phases if p != phase.id]
+            self.log(f"  ! ANALYSIS INCOMPLETE — {_final_why}, so the analysis must be "
+                     f"published in its final form (verdict 'Not established', no open "
+                     f"questions), but it still has {len(questions)} open question(s) "
+                     f"and verdict '{_verdict or 'none'}'. It was NOT published. "
+                     f"Re-run with resume=true; the analysis phase runs again.")
+            run.status = "halted"
+            run.halt_gate = HG.ARTIFACT_MISSING
+            run.halt_detail = "analysis: final form expected (verdict Not established)"
+            run.save(self.harness_dir)
+            return True
         if questions:
             # The phase did not complete: its document is not reviewable yet.
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
@@ -2394,6 +2427,15 @@ class StateMachine:
                     f"reproduction steps, or the answer itself; files go in the story's "
                     f"folder), then re-run with resume=true and the SAME base. The draft "
                     f"is in this run's audit folder as bug-analysis.md.")
+                _left = (_max_rounds - AN.clarification_rounds(run) - 1) if _max_rounds else None
+                self.log(
+                    "    If the evidence cannot be supplied, add a line "
+                    "'Evidence unavailable: <what, and why>' to the bug report instead: "
+                    "the next run then publishes the analysis as verdict 'Not "
+                    "established', with the open causes and what would settle each."
+                    + (f" After {max(_left, 0)} more round(s) of questions it does so "
+                       f"anyway (analysis_max_clarification_rounds={_max_rounds})."
+                       if _left is not None else ""))
             try:
                 from state import current_run_id
                 run.clarification_log.append({
@@ -2416,6 +2458,8 @@ class StateMachine:
         except OSError:
             _ctext = ""
         _cprob = AN.content_problems(_ctext)
+        if _kind == AN.KIND_BUG:
+            _cprob = _cprob + AN.verdict_problems(_ctext, final=_final)
         if _cprob:
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
             self.log("  ! ANALYSIS INCOMPLETE — the document cannot be the build "
@@ -2446,6 +2490,11 @@ class StateMachine:
         _this = RS.this_repository(self.repo_root)
         _res = RS.check(_text, _scope, self.repo_root, is_test=_is_test, this_repo=_this,
                         clone_root=lambda r: _RRg.clone_path(self.repo_root, r))
+        if not _res["ok"] and _verdict in (AN.VERDICT_NOT_DEFECT,
+                                           AN.VERDICT_NOT_ESTABLISHED):
+            # No fix, so no files: a missing table means the same as 'None.'.
+            _res = {"ok": True, "problem": None, "rows": [], "flagged": [],
+                    "inside": [], "tests": [], "repos": [], "this_repo": _this}
         if not _res["ok"]:
             run.completed_phases = [p for p in run.completed_phases if p != phase.id]
             self.log(f"  ! RELEASE SCOPE — {_res['problem']}. The document was NOT "
@@ -2531,7 +2580,11 @@ class StateMachine:
             run.save(self.harness_dir)
             return True
         run.analysis_doc = rel
-        self.log(f"  [analysis] no open questions — document published to {rel} "
+        if _verdict:
+            self.log(f"  [verdict] {_verdict}"
+                     + (f" ({AN.verdict_reason(_text)})"
+                        if _verdict == AN.VERDICT_NOT_DEFECT else ""))
+        self.log(f"  [analysis] document published to {rel} "
                  f"(reviewed in the pull request; no code was changed)")
         return False
 

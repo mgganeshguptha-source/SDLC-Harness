@@ -103,11 +103,16 @@ What the harness does after the phase, in code (`analysis.py`):
 1. **Analysis gate.** An open `[NEEDS CLARIFICATION]` line in the document means
    the evidence did not establish a root cause. The run halts (`needs_input`) and
    nothing is published. Add the missing evidence to the bug report on the base
-   branch and re-run with `resume: true`.
+   branch and re-run with `resume: true`. If the evidence cannot be supplied, add
+   a line `Evidence unavailable: <what, and why>` to the bug report instead; the
+   next run publishes the final form of *Not established* (see **Verdict** below).
+   After `analysis_max_clarification_rounds` halts (default 2; 0 = no limit) the
+   next run does the same without the line.
 2. **Stamp.** Records the commit, branch and bug-report hash the analysis read,
    at the top of the document. The model is not asked for these.
-3. **Publish.** The document must have a *Suggested code fix* and *Acceptance
-   criteria* (it halts otherwise). The harness copies the bug report's contract
+3. **Publish.** A *Defect* document must have a *Suggested code fix* and
+   *Acceptance criteria* (it halts otherwise); the other verdicts are checked as
+   below. The harness copies the bug report's contract
    line into it, writes it to `stories/<feature_id>/<feature_id>-analysis.md`
    and writes the PR body with the reviewer's checklist.
 4. **Release scope** (`release_scope.py`). When the bug report has a
@@ -123,6 +128,20 @@ What the harness does after the phase, in code (`analysis.py`):
    `None`, nothing is flagged and the document says so.
 5. **Pull request.** The workflow opens a PR from
    `harness/<feature>/analysis-<actor>-<date>-<run_id>` carrying exactly that file.
+
+**Verdict.** Every bug analysis opens with a `## Verdict` section stating one of
+three verdicts:
+
+| Verdict | Means | Required | After the merge |
+|---|---|---|---|
+| **Defect** | The code is wrong for valid input. | Cited chain symptom → path → defective line; fix, files table, acceptance criteria. | Build run makes the fix. |
+| **Not a defect** | The code is correct and evidence proves the cause is elsewhere. | `Reason:` one of data, environment, config, downstream service, as designed; cited evidence (log, payload, config, or the requirement); files table `None.`. | No build run. Close or route to the owner named. |
+| **Not established** | The evidence cannot decide either way. Not a finding that the code is correct. | Paths checked, causes still open (code ones included), and the *Evidence that would settle it* table: per cause, what to supply, where to get it, which verdict it would produce, what to capture next time. | Normally halts on its `[NEEDS CLARIFICATION]` lines. Final form (evidence declared unavailable, or round limit reached): published; no build run. |
+
+Code that only reads as correct is not *Not a defect*: without outside evidence
+the verdict is *Not established*. A build run started from a document whose
+verdict is not *Defect* halts. A document with no Verdict line (an older toolkit)
+is treated as a *Defect*, as before.
 
 A lead reviews the document in the PR, edits the fix and acceptance criteria
 where needed, and merges it into the story branch. The fix is a **separate build

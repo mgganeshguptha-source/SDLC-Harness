@@ -1732,6 +1732,62 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
         "question an answer settles; ask again only if the answer leaves it open, "
         "quoting what is still missing.\n"
     ) if _asked_block else ""
+    # Bug-analysis verdict and the final form of 'Not established' (analysis.py).
+    _verdict_block = ""
+    if phase.id == "bug_analysis":
+        try:
+            import analysis as _ANv
+            from config import HarnessConfig as _HCv
+            try:
+                _maxr = int(getattr(_HCv.load(repo_root / ".harness"),
+                                    "analysis_max_clarification_rounds", 2) or 0)
+            except Exception:
+                _maxr = 2
+            if _ANv.run_kind(run) == _ANv.KIND_BUG:
+                _fin, _fin_why = _ANv.final_form(run, _maxr)
+                _verdict_block = (
+                    "VERDICT. Start the document with the template's '## Verdict' "
+                    "section: one line '- **Verdict:** Defect' or '- **Verdict:** Not a "
+                    "defect' or '- **Verdict:** Not established', then '- **Reason:**', "
+                    "'- **Basis:**' and '- **Next step owner:**'.\n"
+                    "  Defect: the code is wrong for valid input in a correct "
+                    "environment, shown by a cited chain symptom -> path -> defective "
+                    "line. Fill the fix, files table and acceptance criteria.\n"
+                    "  Not a defect: the code is correct (cite the lines that handle the "
+                    "reported input) AND supplied evidence proves the cause is outside "
+                    "it. Reason is exactly one of: data, environment, config, downstream "
+                    "service, as designed (for 'as designed', cite the requirement or "
+                    "AC). Code that reads as correct is NOT enough on its own. Write "
+                    "'None.' under the files table and 'Not applicable — verdict is Not "
+                    "a defect.' in the fix-option, impact, regression, suggested-fix and "
+                    "acceptance-criteria sections. Do not invent a defensive change to "
+                    "fill them.\n"
+                    "  Not established: anything short of proof either way. It is NOT a "
+                    "finding that the code is correct. In the Root cause section list "
+                    "the paths checked (cited), 'No defect found in the paths above', "
+                    "every cause still open (code causes included) and why the evidence "
+                    "cannot decide. Fill the '" + _ANv.SETTLE_HEADING + "' table: per "
+                    "open cause, the evidence to supply, where to get it, what verdict "
+                    "it would produce, and what to capture next time if it is not "
+                    "available. Files table 'None.', no fix, no acceptance criteria.\n"
+                    "  A chosen candidate is never a Defect: if two causes fit, the "
+                    "verdict is Not established.\n")
+                if _fin:
+                    _verdict_block += (
+                        "FINAL FORM — " + _fin_why + ". Do NOT write any "
+                        "[NEEDS CLARIFICATION] line: if the evidence still cannot "
+                        "decide, the verdict is 'Not established' and the document is "
+                        "published for the lead as it stands. Write 'None.' under "
+                        "blocking questions and put every open item in the '"
+                        + _ANv.SETTLE_HEADING + "' table instead. A Defect or Not a "
+                        "defect verdict still needs its full proof.\n")
+                else:
+                    _verdict_block += (
+                        "With verdict Not established, also write one "
+                        "[NEEDS CLARIFICATION] line per open item (the harness halts "
+                        "and asks the reporter).\n")
+        except Exception:
+            _verdict_block = ""
 
     from release_scope import prompt_block as _release_scope_prompt, FILES_TABLE_RULE
     _release_scope_block = ((_release_scope_prompt(getattr(run, "release_scope", None))
@@ -1832,7 +1888,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"root cause that is wrong costs far more than a question. When nothing "
             f"blocks, write 'None.' there and do not use the marker anywhere.\n"
             f"{_analysis_followup}"
-            f"THIS DOCUMENT BECOMES THE STORY of the later build run that makes the "
+            f"{_verdict_block}"
+            f"WHEN THE VERDICT IS DEFECT, THIS DOCUMENT BECOMES THE STORY of the later build run that makes the "
             f"fix, after a person reviews it. Fill the template's 'Suggested code "
             f"fix' section: the APPROACH for the recommended option, in words — per "
             f"file, what changes, where (method or line) and why. Add code only for "

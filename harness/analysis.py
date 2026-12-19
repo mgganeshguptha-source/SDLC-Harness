@@ -414,18 +414,182 @@ def approved_fix(text: str) -> str | None:
 _FILES_HEADING_PREFIX = "Files the recommended option changes"
 
 
+# ---- verdict (bug analysis) -------------------------------------------------------
+# Every bug analysis states one of three verdicts in its "## Verdict" section:
+#   Defect           the code is wrong; the document carries a fix and criteria
+#                    and becomes the build run's story.
+#   Not a defect     the code is correct and evidence proves the cause is
+#                    elsewhere (data, environment, config, downstream service)
+#                    or the behaviour is what the spec asks for (as designed).
+#                    No fix, no build run.
+#   Not established  the evidence cannot decide. Normally the run halts on the
+#                    [NEEDS CLARIFICATION] lines. In its FINAL form (the bug
+#                    report declares the evidence unavailable, or the
+#                    clarification-round limit is reached) the document is
+#                    published for the lead with the causes still open and the
+#                    evidence that would settle each one. No build run.
+# A document without a Verdict line (an older toolkit, or a story analysis) is
+# treated as before: as a Defect.
+VERDICT_HEADING = "Verdict"
+VERDICT_DEFECT = "Defect"
+VERDICT_NOT_DEFECT = "Not a defect"
+VERDICT_NOT_ESTABLISHED = "Not established"
+VERDICTS = (VERDICT_DEFECT, VERDICT_NOT_DEFECT, VERDICT_NOT_ESTABLISHED)
+NOT_DEFECT_REASONS = ("data", "environment", "config", "downstream service", "as designed")
+SETTLE_HEADING = "Evidence that would settle it"
+_VERDICT_LINE_RE = re.compile(r"^\s*[-*]?\s*\*\*\s*Verdict\s*:?\s*\*\*\s*:?\s*(.+)$",
+                              re.IGNORECASE | re.MULTILINE)
+_REASON_LINE_RE = re.compile(r"^\s*[-*]?\s*\*\*\s*Reason\s*:?\s*\*\*\s*:?\s*(.+)$",
+                             re.IGNORECASE | re.MULTILINE)
+# A line in the BUG REPORT by which the developer declares that the evidence
+# asked for cannot be supplied: "Evidence unavailable: <what, and why>".
+_EVIDENCE_UNAVAILABLE_RE = re.compile(r"^\s*[-*>]?\s*\**\s*Evidence unavailable\s*\**\s*:\s*\S",
+                                      re.IGNORECASE | re.MULTILINE)
+
+
+def _verdict_body(text: str) -> str:
+    body = _section(text or "", VERDICT_HEADING)
+    return re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
+
+
+def verdict(text: str) -> str | None:
+    """The document's verdict (one of VERDICTS), or None when it states none
+    (or only the template placeholder). Read from the '## Verdict' section,
+    else from the first 'Verdict:' line anywhere."""
+    for src in (_verdict_body(text), re.sub(r"<!--.*?-->", "", text or "", flags=re.DOTALL)):
+        m = _VERDICT_LINE_RE.search(src)
+        if not m:
+            continue
+        val = _PLACEHOLDER_RE.sub("", m.group(1)).strip().strip("`*_ .").lower()
+        # Longest first: "not a defect" must not read as "defect".
+        for v in sorted(VERDICTS, key=len, reverse=True):
+            if val.startswith(v.lower()):
+                return v
+        return None
+    return None
+
+
+def verdict_reason(text: str) -> str | None:
+    """The Reason of a 'Not a defect' verdict (one of NOT_DEFECT_REASONS), or None."""
+    m = _REASON_LINE_RE.search(_verdict_body(text))
+    if not m:
+        return None
+    val = _PLACEHOLDER_RE.sub("", m.group(1)).strip().strip("`*_ .").lower()
+    for r in NOT_DEFECT_REASONS:
+        if val.startswith(r):
+            return r
+    return None
+
+
+def evidence_unavailable(bug_report: str) -> bool:
+    """True when the bug report declares the requested evidence unavailable."""
+    return bool(_EVIDENCE_UNAVAILABLE_RE.search(bug_report or ""))
+
+
+def clarification_rounds(run) -> int:
+    """How many times this run has already halted on open questions."""
+    return len(getattr(run, "clarification_log", None) or [])
+
+
+def final_form(run, max_rounds: int) -> tuple[bool, str]:
+    """Whether a bug analysis must now be published even if it cannot decide
+    (the final form of 'Not established'), and why. max_rounds <= 0 turns the
+    round limit off; the declaration in the bug report still counts."""
+    if run_kind(run) != KIND_BUG:
+        return False, ""
+    if evidence_unavailable(getattr(run, "story", "") or ""):
+        return True, "the bug report declares the evidence unavailable"
+    n = clarification_rounds(run)
+    if max_rounds and max_rounds > 0 and n >= max_rounds:
+        return True, (f"{n} clarification round(s) already asked "
+                      f"(limit analysis_max_clarification_rounds={max_rounds})")
+    return False, ""
+
+
+def verdict_problems(text: str, final: bool = False) -> list:
+    """What is wrong with the document's verdict at publish time. [] when fine.
+    Only for bug analyses; a document with no Verdict line is a legacy Defect
+    and gets no complaint here."""
+    import release_scope as _RS
+    v = verdict(text)
+    if v is None:
+        if _VERDICT_LINE_RE.search(_verdict_body(text)):
+            return [f"the Verdict line is not one of: {', '.join(VERDICTS)}"]
+        return []
+    problems = []
+    files = _RS.fix_files(text)
+    if v == VERDICT_NOT_DEFECT:
+        if verdict_reason(text) is None:
+            problems.append("verdict is 'Not a defect' but the Verdict section has no "
+                            "'Reason:' line naming one of: " + ", ".join(NOT_DEFECT_REASONS))
+        if files:
+            problems.append("verdict is 'Not a defect' but the files table lists files "
+                            "to change (write 'None.')")
+    elif v == VERDICT_NOT_ESTABLISHED:
+        if not settle_rows(text):
+            problems.append(f"verdict is 'Not established' but the '{SETTLE_HEADING}' "
+                            f"table is missing, empty or still holds template text")
+        if files:
+            problems.append("verdict is 'Not established' but the files table lists "
+                            "files to change (write 'None.')")
+        if not final and not scan_text(text):
+            problems.append("verdict is 'Not established' but there is no "
+                            "[NEEDS CLARIFICATION] line, and the bug report has no "
+                            "'Evidence unavailable:' line (nor is the clarification-"
+                            "round limit reached)")
+    return problems
+
+
+def settle_rows(text: str) -> list:
+    """The filled rows of the 'Evidence that would settle it' table: header,
+    separator and rows that still hold template placeholders left out."""
+    body = re.sub(r"<!--.*?-->", "", _section(text or "", SETTLE_HEADING) or "",
+                  flags=re.DOTALL)
+    rows, header_seen = [], False
+    for ln in body.splitlines():
+        s = ln.strip()
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if all(set(c) <= set("-: ") for c in cells):
+            continue
+        if not header_seen:
+            header_seen = True
+            continue
+        if _PLACEHOLDER_RE.search(s) or not re.search(r"[A-Za-z]{3,}", cells[0]):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def scan_text(text: str) -> list:
+    """scan() on a string."""
+    return [ln.strip().lstrip("-*> \t").strip() for ln in (text or "").splitlines()
+            if _is_real_marker_line(ln)]
+
+
 def content_problems(text: str, for_build: bool = False) -> list:
     """What makes the document unusable as the build run's story. [] when it is
     usable.
 
     At publish time (for_build False) the model must have written the
-    Suggested code fix and the Acceptance criteria.
+    Suggested code fix and the Acceptance criteria — unless the verdict is
+    'Not a defect' or 'Not established': those documents are no build story,
+    and verdict_problems() checks them instead.
 
     For a BUILD run (for_build True) the reviewer may have trimmed it: the
     Suggested code fix may be empty when the Fix options section still shows
     the approved option (its Change line, and a Recommendation line or a
     single option left). Acceptance criteria stay required: the acceptance
-    gate checks the code against them."""
+    gate checks the code against them. A document whose verdict is not
+    'Defect' is never built."""
+    v = verdict(text)
+    if v in (VERDICT_NOT_DEFECT, VERDICT_NOT_ESTABLISHED):
+        if for_build:
+            return [f"its verdict is '{v}' — there is no code fix to build. Close the "
+                    f"bug or route it as the document says; if new evidence shows a "
+                    f"defect, run the bug analysis again"]
+        return []
     problems = []
     if for_build:
         if approved_fix(text) is None:
@@ -577,8 +741,19 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8")
         return p
+    try:
+        _v = verdict(Path(repo_root, rel).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        _v = None
+    if _v in (VERDICT_NOT_DEFECT, VERDICT_NOT_ESTABLISHED):
+        body = _no_fix_pr_body(fid, rel, _v)
+        p = Path(repo_root) / ".harness" / "pr-body.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+        return p
     body = (
         f"## Bug analysis for {fid} — for review\n\n"
+        "**Verdict: Defect.**\n\n"
         f"This pull request adds one file: `{rel}`. It holds the harness's "
         "root-cause and impact analysis of the bug. **No code was changed.**\n\n"
         "### What to review\n\n"
@@ -613,6 +788,63 @@ def write_pr_body(repo_root: Path, run, rel: str, scope_lines: str = "") -> Path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(body, encoding="utf-8")
     return p
+
+
+def _no_fix_pr_body(fid: str, rel: str, v: str) -> str:
+    """PR text for a bug analysis that proposes no code fix."""
+    if v == VERDICT_NOT_DEFECT:
+        what = ("The analysis found **no defect in the code**: the cited code is "
+                "correct, and the evidence points to a cause outside it (see the "
+                "document's Verdict section for the reason and who owns the next step).")
+        checks = (
+            "- [ ] Verdict and reason: does the evidence cited (log lines, payload, "
+            "configuration, or the requirement for 'as designed') really prove the "
+            "cause is outside the code?\n"
+            "- [ ] Code checked: do the cited files and lines really handle the "
+            "reported input correctly?\n"
+            "- [ ] Alternatives: is a code cause really ruled out?\n"
+            "- [ ] Next step: is the owner right (data team, operations, the other "
+            "service's team, or a change request for 'as designed')?\n")
+        nxt = ("No build run follows. Merging records the verdict: close the bug, or "
+               "route it to the owner named in the document. If the behaviour should "
+               "change although the code meets its requirement, raise a new story.")
+    else:
+        what = ("The analysis **could not decide** whether the code is at fault, and "
+                "the evidence that would settle it is not available. It is published "
+                "so the open causes and the evidence that would settle each one are on "
+                "record. **This is not a finding that the code is correct**: only the "
+                "paths listed were checked, and a code cause is not ruled out.")
+        checks = (
+            "- [ ] Paths checked: is the list right, and is anything important "
+            "missing from it?\n"
+            "- [ ] Open causes: is every plausible cause listed, code causes included?\n"
+            "- [ ] Evidence that would settle it: is each item specific (what, where "
+            "to get it, what verdict it would produce)?\n"
+            "- [ ] Next time it happens: is what to capture (log lines, fields, extra "
+            "logging) enough to decide?\n")
+        nxt = ("No build run follows. Decide in this pull request: close the bug, "
+               "raise a story for the extra logging the document suggests, or keep "
+               "it open. When new evidence arrives, add it to the bug report and run "
+               "the bug analysis again.")
+    return (
+        f"## Bug analysis for {fid} — for review\n\n"
+        f"**Verdict: {v}.**\n\n"
+        f"This pull request adds one file: `{rel}`. **No code was changed, and no "
+        f"code fix is proposed.**\n\n{what}\n\n"
+        "### What to review\n\n"
+        f"{checks}\n"
+        "Correct the document in this pull request where it is wrong, and fill "
+        "its **Lead approval** section. Merging this pull request is the approval.\n\n"
+        "### What happens next\n\n"
+        f"{nxt} A build run started from this document halts: its verdict is not "
+        "Defect. To build a fix after all, change the verdict to Defect and fill the "
+        "fix and acceptance criteria sections first.\n\n"
+        "### Limits of this analysis\n\n"
+        "- It was made by reading the code. Nothing was compiled or run.\n"
+        "- Other repositories were read only where the analysis asked for them.\n"
+        "- File and line references are valid for the commit recorded at the top "
+        "of the document.\n"
+    )
 
 
 def _story_pr_body(fid: str, rel: str, scope_lines: str = "") -> str:

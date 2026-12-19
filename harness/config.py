@@ -262,6 +262,12 @@ class HarnessConfig:
     # files it opens, so the limit bounds clone time and phase time, not tokens.
     reference_repos_max: int = 3
     reference_repos_max_analysis: int = 5
+    # Bug analysis: after this many halts on open questions in one run, the next
+    # attempt publishes the document even if it still cannot decide (verdict
+    # 'Not established', final form: open causes and the evidence that would
+    # settle each one). 0 turns the limit off; an 'Evidence unavailable:' line
+    # in the bug report still publishes it.
+    analysis_max_clarification_rounds: int = 2
     # Default model for live runs.
     model: str = "gpt-5-mini"
     # Per-phase model override. A phase uses phase_models[phase_id] if present,
@@ -789,6 +795,9 @@ class HarnessConfig:
                                                     cls.reference_repos_max) or 0)),
             reference_repos_max_analysis=max(0, int(data.get(
                 "reference_repos_max_analysis", cls.reference_repos_max_analysis) or 0)),
+            analysis_max_clarification_rounds=max(0, int(data.get(
+                "analysis_max_clarification_rounds",
+                cls.analysis_max_clarification_rounds) or 0)),
             model=data.get("model", cls.model),
             phase_models=data.get("phase_models") or {},
             model_rates=data.get("model_rates") or cls().model_rates,

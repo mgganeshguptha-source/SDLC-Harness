@@ -80,6 +80,11 @@ phase_models:
   # Root-cause reasoning is the hard step: set a stronger model for it here.
   # bug_analysis: "claude-sonnet-4.5"
   # unit_testing: "gpt-5.1-mini"        # re-enable once the model string is verified
+# Bug analysis: after this many halts on open questions, the next attempt
+# publishes the document as verdict 'Not established' (final form) instead of
+# halting again. 0 = no limit (an 'Evidence unavailable:' line in the bug
+# report still publishes it).
+# analysis_max_clarification_rounds: 2
 review_model: "claude-haiku-4.5"        # code_review only — set HERE, not in phase_models
 review_loopback_phase: "coding"
 max_review_retries: 2
