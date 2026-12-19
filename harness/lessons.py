@@ -368,14 +368,50 @@ def before(run) -> dict:
             "phase": getattr(run, "current_phase", None)}
 
 
+def _clarification_questions(run) -> list:
+    """The open questions this run's clarification halt recorded
+    (run.clarification_log, newest entry written by this Actions run)."""
+    rid = os.environ.get("GITHUB_RUN_ID") or "local"
+    for entry in reversed(getattr(run, "clarification_log", None) or []):
+        if isinstance(entry, dict) and str(entry.get("run_id")) == rid:
+            return [str(q) for q in (entry.get("questions") or []) if str(q).strip()]
+    return []
+
+
+def _failure_lines(run, gate, terminal) -> list:
+    """The text that describes THIS failure.
+    - Clarification halt: the open questions. last_feedback is not updated at
+      that halt and can hold an older instruction (e.g. the reference-repo
+      re-entry text), so it is never used here.
+    - Any other plain halt: halt_detail first (set at the halt), last_feedback
+      only when halt_detail is empty.
+    - A gate that sends work back or runs out of retries (review, compile,
+      tests...): last_feedback, which that gate has just written; halt_detail
+      is a short generic label."""
+    if terminal and str(gate) == "clarification":
+        qs = _clarification_questions(run)
+        lines = []
+        for q in qs:
+            r = redact(" ".join(q.split()))[:240]
+            if r and r not in lines:
+                lines.append(r)
+            if len(lines) >= 5:
+                break
+        if lines:
+            return lines
+        return excerpt(getattr(run, "halt_detail", None) or "")
+    first, second = ("halt_detail", "last_feedback") if terminal else (
+        "last_feedback", "halt_detail")
+    lines = excerpt(getattr(run, first, None) or "")
+    return lines or excerpt(getattr(run, second, None) or "")
+
+
 def _capture(run, repo_root, harness_dir, store, gate, phase, counter, terminal, log):
     store["seq"] += 1
     lid = f"L-{_run_id()}-{store['seq']}"
-    # The gate's feedback carries the error; halt_detail is a short generic
-    # label ("code_review: changes requested"), used only when there is none.
-    lines = excerpt(getattr(run, "last_feedback", None) or "")
-    if not lines:
-        lines = excerpt(getattr(run, "halt_detail", None) or "")
+    # A gate that ran out of retries bumped its counter and wrote last_feedback
+    # in the same step: treat it like a send-back, not a plain halt.
+    lines = _failure_lines(run, gate, terminal and counter is None)
     sig, sig_text = signature(gate, lines)
     rec = {
         "schema_version": SCHEMA_VERSION,

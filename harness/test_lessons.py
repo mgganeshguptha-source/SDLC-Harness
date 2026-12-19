@@ -336,3 +336,64 @@ def test_report_reads_lessons_written_by_a_run(monkeypatch):
         assert HR.load(repo / "metrics") == []
         s = HR.summary([], lessons)
         assert s["lessons"]["by_state"]["validated"] >= 1
+
+
+# ---- what text a halt records ----------------------------------------------
+
+def _halted_run(**kw):
+    from state import RunState
+    r = RunState(feature_id="OP014-38525", story="s", current_phase="bug_analysis",
+                 status="running", mode="analysis")
+    for k, v in kw.items():
+        setattr(r, k, v)
+    return r
+
+
+def test_clarification_halt_records_the_questions_not_stale_feedback(monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "300")
+    with tempfile.TemporaryDirectory() as d:
+        hd = _hd(d)
+        run = _halted_run(last_feedback="You asked for other repos and they are now "
+                                        "checked out; see REFERENCE REPOS below.")
+        snap = L.before(run)
+        # What the analysis gate does at a clarification halt.
+        run.clarification_log = [
+            {"run_id": "299", "questions": ["an older run's question"]},
+            {"run_id": "300", "questions": [
+                "[NEEDS CLARIFICATION]: The Optum DeepLink value needs to land on "
+                "the prior-auth page. Which SSO endpoint and relay state?"]},
+        ]
+        run.status, run.halt_gate = "needs_input", "clarification"
+        run.halt_detail = "analysis: 1 open question(s)"
+        L.observe(snap, run, Path(d), hd, log=lambda *_: None)
+        r = list(_lessons(Path(d)).values())[0]
+        assert r["gate"] == "clarification" and r["terminal"] is True
+        assert "Optum DeepLink" in r["error_excerpt"][0]
+        assert "REFERENCE REPOS" not in json.dumps(r)
+        assert "older run" not in json.dumps(r)
+        assert "Optum DeepLink" in r["signature_text"]
+
+
+def test_clarification_halt_without_log_falls_back_to_halt_detail(monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "301")
+    with tempfile.TemporaryDirectory() as d:
+        run = _halted_run(last_feedback="stale instruction from an earlier step")
+        snap = L.before(run)
+        run.status, run.halt_gate = "needs_input", "clarification"
+        run.halt_detail = "context: 2 open question(s)"
+        L.observe(snap, run, Path(d), _hd(d), log=lambda *_: None)
+        r = list(_lessons(Path(d)).values())[0]
+        assert r["error_excerpt"] == ["context: 2 open question(s)"]
+
+
+def test_plain_halt_prefers_halt_detail(monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "302")
+    with tempfile.TemporaryDirectory() as d:
+        run = _halted_run(last_feedback="stale instruction from an earlier step")
+        snap = L.before(run)
+        run.status, run.halt_gate = "halted", "config_error"
+        run.halt_detail = "mvnw exited 126: permission denied"
+        L.observe(snap, run, Path(d), _hd(d), log=lambda *_: None)
+        r = list(_lessons(Path(d)).values())[0]
+        assert "126" in r["error_excerpt"][0]
+        assert "stale" not in json.dumps(r)
