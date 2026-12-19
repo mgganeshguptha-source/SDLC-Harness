@@ -4,13 +4,19 @@
 repo's `harness-metrics` branch into one self-contained HTML page (it opens
 offline, with no external files) plus an optional CSV of runs.
 
-The page has two tabs:
+The page has three tabs:
 
 - **Run insights**: runs, cost, work by type, where runs stop, story readiness,
   cost and time by type of work, and every story with its runs.
 - **Value & KPIs**: active users, tokens, estimated spend, hours saved, cost
   avoidance by type of work, a breakdown by sprint / release month / month, and
   where issues were found.
+- **Trend**: small line charts by sprint, release month or month (adoption,
+  output by type, quality, issues, cost, time, value), with the same figures in
+  a table. With fewer than two periods it says there is not enough data to show
+  a trend. The sprint / release month / month filters do not apply on this tab;
+  sprint and release month come from the tag file, and runs not in it are left
+  out of those trends (the page says how many).
 
 Filters: Repository, plus ONE of Sprint, Release month or Month at a time.
 

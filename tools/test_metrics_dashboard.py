@@ -112,3 +112,12 @@ def test_page_builds_without_a_tag_file(tmp_path):
     assert md.main([folder, "-o", out, "--tags", str(tmp_path / "missing.csv")]) == 0
     html = open(out, encoding="utf-8").read()
     assert "tag file not found" in html
+
+
+def test_page_has_the_trend_tab(tmp_path):
+    folder = _metrics(tmp_path)
+    out = str(tmp_path / "out.html")
+    assert md.main([folder, "-o", out]) == 0
+    html = open(out, encoding="utf-8").read()
+    assert 'id="tabTrend"' in html and 'id="tabBtnTrend"' in html
+    assert "Not enough data to show a trend" in html
