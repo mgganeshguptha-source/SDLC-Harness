@@ -450,7 +450,22 @@ td.neg{color:var(--bad)} td.pos{color:var(--good)}
 .funnel{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin:0 0 14px}
 .funnel div{background:var(--panel);border-radius:6px;padding:10px 12px;border-left:4px solid var(--accent)}
 .funnel div.l2{border-left-color:var(--wait)} .funnel div.l3{border-left-color:var(--bad)}
-.funnel b{display:block;font-size:22px;color:var(--ink)} .funnel span{font-size:12.5px;color:var(--ink-2)} .funnel small{display:block;font-size:12px;color:var(--muted)}
+.funnel b{display:block;font-size:22px;color:var(--ink)}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));grid-auto-flow:row dense;gap:14px;margin:16px 0}
+@media (min-width:700px){.tchart.wide{grid-column:span 2}}
+.tchart .eb{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin:0 0 2px}
+.tchart{border:1px solid var(--line);border-radius:8px;padding:12px 14px 6px;min-width:0}
+.tchart h3{margin:0;font-size:13.5px;color:var(--navy)}
+.tchart .last{font-size:12px;color:var(--muted);margin:2px 0 6px}
+.tchart .last b{color:var(--ink);font-size:16px;margin-right:6px}
+.tchart svg{display:block;width:100%;height:auto;overflow:visible}
+.tchart .lg{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--ink-2);margin:2px 0 4px}
+.tchart .lg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.tgroup{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:18px 0 8px}
+.nodata{border:1px dashed var(--axis);border-radius:8px;padding:28px 20px;text-align:center;color:var(--ink-2);font-size:14px}
+.nodata b{display:block;color:var(--navy);font-size:16px;margin-bottom:6px}
+.filters label.hideP{display:none}
+#trTable td,#trTable th{white-space:nowrap} .funnel span{font-size:12.5px;color:var(--ink-2)} .funnel small{display:block;font-size:12px;color:var(--muted)}
 h2{font-size:16px;margin:0 0 2px;color:var(--navy)}
 .sub{font-size:12.5px;color:var(--muted);margin:0 0 14px}
 h3{font-size:13px;margin:16px 0 8px;color:var(--ink-2)}
@@ -504,6 +519,7 @@ button.tog span{display:inline-block;width:14px}
 <nav class="tabs" role="tablist">
   <button type="button" role="tab" id="tabBtnRuns" data-tab="runs" aria-selected="true">Run insights</button>
   <button type="button" role="tab" id="tabBtnValue" data-tab="value" aria-selected="false">Value &amp; KPIs</button>
+  <button type="button" role="tab" id="tabBtnTrend" data-tab="trend" aria-selected="false">Trend</button>
 </nav>
 <div id="tabRuns">
 
@@ -622,6 +638,16 @@ button.tog span{display:inline-block;width:14px}
     <p class="sub">One row per story and type of work (all repositories together, as the tag file has one row per story and type).</p>
     <div class="scroll"><table id="vItems"></table></div>
   </section>
+</div>
+
+<div id="tabTrend" hidden>
+  <section class="full" style="margin-top:16px">
+    <h2>Trend</h2>
+    <p class="sub">How each measure moves from one period to the next, for the repository shown. The sprint, release month and month filters above do not apply here. A hollow point marks a period with fewer than 3 runs.</p>
+    <div class="seg" id="trTabs" role="tablist"></div>
+    <p class="sub" id="trNote" style="margin:0"></p>
+  </section>
+  <div id="trBody"></div>
 </div>
 
 <ul class="notes" id="notes"></ul>
@@ -824,6 +850,7 @@ function render(){
   (META.tagProblems||[]).forEach(x=>notes.push('Tag file: '+x));
   $('notes').innerHTML=notes.map(n=>'<li>'+esc(n)+'</li>').join('');
   renderValue(runs,repo,pt,pval);
+  if(!$('tabTrend').hidden)renderTrend(repo);
 }
 
 // ---------- Value & KPIs tab ----------
@@ -899,8 +926,96 @@ function renderValue(runs,repo,pt,pval){
   $('vItems').innerHTML=items.length?'<tr><th>Story</th><th>Type</th><th>Sprint</th><th>Release month</th><th>Status</th><th class="n">Manual effort</th><th class="n">Run time</th><th class="n">People\'s time</th><th class="n">Hours saved</th><th class="n">Est. AI cost</th><th class="n">Est. net cost avoidance</th><th class="n">PR review issues</th><th class="n">Defects after merge</th></tr>'+
     items.map(i=>`<tr><td class="nw">${esc(i.f)}</td><td class="nw">${esc(TYPE_NAME[i.wt]||i.wt)}</td><td class="nw">${esc(i.t&&i.t.sprint||UNTAGGED)}</td><td class="nw">${esc(i.t&&i.t.release||UNTAGGED)}</td><td>${i.done?'<span class="pill done">✓ Completed</span>':'<span class="pill needs_input">Not finished</span>'}</td><td class="n">${hrs(i.man)}</td><td class="n">${hrs(i.runH)}</td><td class="n">${hrs(i.dev)}</td><td class="n">${i.done?hrs(i.saved):'—'}</td><td class="n">${usd(i.ai)}</td><td class="n ${i.done&&i.net!=null&&i.net<0?'neg':''}">${i.done&&RATE?usd(i.net):'—'}</td><td class="n">${i.rev==null?'—':i.rev}</td><td class="n">${i.later==null?'—':i.later}</td></tr>`).join(''):'<tr><td class="empty">No items in this selection.</td></tr>';
 }
-function showTab(t){const v=t==='value';$('tabRuns').hidden=v;$('tabValue').hidden=!v;
-  $('tabBtnRuns').setAttribute('aria-selected',String(!v));$('tabBtnValue').setAttribute('aria-selected',String(v))}
+// ---------- Trend tab ----------
+let trendType=(DATA.tags||[]).length?'sprint':'month';
+const MON={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+// Order periods: sprints by their number, release months by date, months as YYYY-MM.
+function periodKey(pt,v){
+  if(pt==='month')return v;
+  if(pt==='release'){const m=String(v).toLowerCase().match(/([a-z]{3})[a-z]*[\s\-\/]*(\d{4})/)||[];const y=String(v).match(/(\d{4})[\-\/](\d{1,2})/);
+    if(m[1]&&MON[m[1]])return m[2]+'-'+String(MON[m[1]]).padStart(2,'0');if(y)return y[1]+'-'+y[2].padStart(2,'0');return 'z'+v}
+  const n=String(v).match(/(\d+)/);return n?String(n[1]).padStart(6,'0')+v:'z'+v}
+const SERIES_COL=['#1D6EE4','#1B9E8F','#0B3D7A','#E54A24'];
+function lineChart(labels,series,fmt,low,afmt,wide){afmt=afmt||fmt;
+  const W=wide?740:360,H=150,L=44,R=26,T=10,B=26,iw=W-L-R,ih=H-T-B;
+  const all=[];series.forEach(s=>s.vals.forEach(v=>{if(v!=null)all.push(v)}));
+  if(!all.length)return '<div class="empty">No values for these periods.</div>';
+  let max=Math.max.apply(null,all);if(max<=0)max=1;
+  const mag=Math.pow(10,Math.floor(Math.log10(max))),nice=[1,2,2.5,5,10].map(x=>x*mag).find(x=>x>=max)||max;
+  const x=i=>L+(labels.length===1?iw/2:i*iw/(labels.length-1)), y=v=>T+ih-(v/nice)*ih;
+  let g='';
+  [0,.5,1].forEach(f=>{const yy=T+ih-f*ih;g+=`<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${L-6}" y="${yy+4}" text-anchor="end" font-size="10" fill="var(--muted)">${esc(afmt(nice*f))}</text>`});
+  const step=Math.ceil(labels.length/6);
+  labels.forEach((lb,i)=>{if(i%step&&i!==labels.length-1)return;const t=lb.length>10?lb.slice(0,9)+'…':lb;g+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${esc(t)}</text>`});
+  series.forEach(s=>{let d='',pen=false;s.vals.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1);pen=true});
+    g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    s.vals.forEach((v,i)=>{if(v==null)return;const tip=(series.length>1?s.name+', ':'')+labels[i]+': '+fmt(v);
+      g+=`<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${low[i]?'#fff':s.color}" stroke="${s.color}" stroke-width="2"/><circle cx="${x(i)}" cy="${y(v)}" r="11" fill="transparent" data-tip="${esc(tip)}"/>`})});
+  return `<svg viewBox="0 0 ${W} ${H}" role="img">${g}</svg>`;
+}
+function renderTrend(repo){
+  const pr=RUNS.filter(r=>!repo||r.repo===repo);
+  $('trTabs').innerHTML=Object.keys(PERIOD).map(k=>`<button type="button" role="tab" data-tr="${k}" aria-selected="${k===trendType}">By ${esc(PERIOD[k].toLowerCase())}</button>`).join('');
+  const pt=trendType;
+  const vals=[...new Set(pr.map(r=>pv(r,pt)).filter(v=>v&&v!==UNTAGGED))].sort((a,b)=>periodKey(pt,a)<periodKey(pt,b)?-1:1);
+  const untagged=pr.filter(r=>pv(r,pt)===UNTAGGED).length;
+  $('trNote').textContent=pt!=='month'&&untagged?plural(untagged,'run')+' have no '+PERIOD[pt].toLowerCase()+' in the tag file and are left out of this trend.':'';
+  const nm=PERIOD[pt].toLowerCase();
+  if(vals.length<2){
+    $('trBody').innerHTML=`<div class="nodata"><b>Not enough data to show a trend by ${esc(nm)}.</b>${vals.length?'Runs cover only one '+esc(nm)+' ('+esc(pLabel(pt,vals[0]))+').':'No run has a '+esc(nm)+(pt==='month'?'.':' in the tag file.')} A trend needs at least two.</div>`;return}
+  const labels=vals.map(v=>pLabel(pt,v)), P=vals.map(v=>{const rs=pr.filter(r=>pv(r,pt)===v),its=valueItems(rs),dn=its.filter(i=>i.done);return {rs,its,dn}});
+  const low=P.map(p=>p.rs.length<3);
+  const pct=v=>v==null?'—':Math.round(v)+'%', cnt=v=>v==null?'—':num0(Math.round(v*10)/10);
+  const usd0=v=>'$'+num0(Math.round(v));
+  const M=[
+    ['Adoption',[
+      ['Active users',P.map(p=>new Set(p.rs.map(r=>r.actor).filter(Boolean)).size),cnt],
+      ['Repositories using the harness',P.map(p=>new Set(p.rs.map(r=>r.repo)).size),cnt],
+      ['Harness runs',P.map(p=>p.rs.length),cnt],
+      ['Items attempted',P.map(p=>p.its.length),cnt]]],
+    ['Output',[
+      ['Items completed by type',TYPES.map((t,i)=>({name:t[1],color:SERIES_COL[i],vals:P.map(p=>p.dn.filter(x=>x.wt===t[0]).length)})),cnt]]],
+    ['Quality',[
+      ['Completed on the first run',P.map(p=>p.dn.length?p.dn.filter(i=>i.rs.length===1).length/p.dn.length*100:null),pct],
+      ['Average runs per completed item',P.map(p=>p.dn.length?p.dn.reduce((a,i)=>a+i.rs.length,0)/p.dn.length:null),v=>v==null?'—':f1(v)],
+      ['Story readiness',P.map(p=>p.its.length?p.its.filter(i=>!i.clar).length/p.its.length*100:null),pct],
+      ['Runs halted by a gate',P.map(p=>p.rs.filter(r=>kind(r.st)==='halted').length),cnt]]],
+    ['Issues',[
+      ['Where issues were found',[
+        {name:'Inside the run',color:SERIES_COL[0],vals:P.map(p=>p.its.reduce((a,i)=>a+i.lb,0))},
+        {name:'In PR review',color:SERIES_COL[1],vals:P.map(p=>sumN(p.its,i=>i.rev))},
+        {name:'After merge',color:SERIES_COL[3],vals:P.map(p=>sumN(p.its,i=>i.later))}],cnt]]],
+    ['Cost',[
+      ['Tokens used',P.map(p=>sumN(p.rs,r=>r.tokens)),v=>big(v)],
+      ['Est. spend',P.map(p=>sumN(p.rs,r=>r.usd)),usd,usd0],
+      ['Est. AI cost per completed item',P.map(p=>{const a=sumN(p.dn,i=>i.ai);return p.dn.length&&a!=null?a/p.dn.length:null}),usd,usd0],
+      ['Share of spend on runs that did not finish',P.map(p=>{const t=sumN(p.rs,r=>r.usd),u=sumN(p.rs.filter(r=>r.st!=='done'),r=>r.usd);return t?(u||0)/t*100:null}),pct]]],
+    ['Time',[
+      ['Average time to complete an item, all attempts',P.map(p=>p.dn.length?p.dn.reduce((a,i)=>a+i.runH,0)/p.dn.length*3600:null),v=>v==null?'—':dur(v),v=>Math.round(v/60)+' min']]],
+    ['Value',[
+      ['Hours saved',P.map(p=>sumN(p.dn.filter(i=>i.man!=null),i=>i.saved)),hrs],
+      ['Est. net cost avoidance',P.map(p=>RATE?sumN(p.dn.filter(i=>i.man!=null),i=>i.net):null),usd,usd0]]]
+  ];
+  let html='<div class="tgrid">', rows='';
+  M.forEach(([grp,charts])=>{
+    charts.forEach(([title,data,fmt,afmt])=>{
+      const multi=Array.isArray(data)&&data.length&&typeof data[0]==='object'&&data[0]!==null&&data[0].vals;
+      const series=multi?data:[{name:title,color:SERIES_COL[0],vals:data}];
+      const lastV=series.map(s=>s.vals[s.vals.length-1]);
+      const head=multi?'':`<div class="last"><b>${esc(fmt(lastV[0]))}</b>latest (${esc(labels[labels.length-1])})</div>`;
+      const lg=multi?`<div class="lg">${series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)} ${esc(fmt(s.vals[s.vals.length-1]))}</span>`).join('')}</div>`:'';
+      html+=`<div class="tchart${multi?' wide':''}"><div class="eb">${esc(grp)}</div><h3>${esc(title)}</h3>${head}${lg}${lineChart(labels,series,fmt,low,afmt,multi)}</div>`;
+      series.forEach(s=>{rows+=`<tr><td class="lab">${esc(multi?title+': '+s.name:title)}</td>${s.vals.map(v=>`<td class="n">${esc(fmt(v))}</td>`).join('')}</tr>`});
+    });
+  });
+  html+=`</div><section class="full"><h2>Trend figures</h2><p class="sub">The same numbers as the charts, one column per ${esc(nm)}.</p><div class="scroll"><table class="types" id="trTable"><tr><th>Measure</th>${labels.map((l,i)=>`<th class="n">${esc(l)}${low[i]?' *':''}</th>`).join('')}</tr>${rows}</table></div><p class="sub" style="margin:8px 0 0">* fewer than 3 runs in that ${esc(nm)}.${RATE?'':' Enter a blended rate on the Value &amp; KPIs tab to see net cost avoidance.'}</p></section>`;
+  $('trBody').innerHTML=html;
+}
+function showTab(t){const v=t==='value',tr=t==='trend';$('tabRuns').hidden=v||tr;$('tabValue').hidden=!v;$('tabTrend').hidden=!tr;
+  $('tabBtnRuns').setAttribute('aria-selected',String(!v&&!tr));$('tabBtnValue').setAttribute('aria-selected',String(v));$('tabBtnTrend').setAttribute('aria-selected',String(tr));
+  // Period filters do not apply on the Trend tab.
+  for(const k in PSEL){$(PSEL[k]).parentElement.classList.toggle('hideP',tr)}
+  if(tr)renderTrend($('fRepo').value)}
 
 $('types').addEventListener('click',e=>{const b=e.target.closest('button.cnt');if(!b||b.disabled)return;
   const n={t:b.dataset.t,w:b.dataset.w};sel=sel&&sel.t===n.t&&sel.w===n.w?null:n;render();
@@ -912,7 +1027,8 @@ for(const pt in PSEL){$(PSEL[pt]).addEventListener('change',()=>{syncPeriods(pt)
 document.querySelector('nav.tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;showTab(b.dataset.tab);try{history.replaceState(null,'','#'+b.dataset.tab)}catch(x){location.hash=b.dataset.tab}});
 $('rate').addEventListener('input',()=>{const v=parseFloat($('rate').value);RATE=v>0?v:null;try{if(RATE)localStorage.setItem('harnessRate',String(RATE))}catch(e){}
   const ap=activePeriod(),pt=ap.pt,pval=ap.pval,repo=$('fRepo').value;renderValue(RUNS.filter(r=>(!repo||r.repo===repo)&&(!pval||pv(r,pt)===pval)),repo,pt,pval)});
-showTab(location.hash==='#value'?'value':'runs');
+$('trTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tr]');if(!b)return;trendType=b.dataset.tr;renderTrend($('fRepo').value)});
+showTab(location.hash==='#value'?'value':(location.hash==='#trend'?'trend':'runs'));
 $('stories').addEventListener('click',e=>{const b=e.target.closest('button.tog');if(!b)return;const k=b.dataset.k;if(openRows.has(k)){openRows.delete(k)}else{openRows.add(k)}render()});
 const tip=$('tip');
 document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]');
