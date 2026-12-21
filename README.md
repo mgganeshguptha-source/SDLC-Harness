@@ -381,6 +381,27 @@ On `resume=true` the workflow:
    A `start_phase` after `coding` is refused while this is on — set
    `discard_code_on_resume: false` on the base branch to keep the code and, for
    example, retry only `unit_testing`.
+5. With `discard_code_on_resume: false`, the latest base branch is merged into
+   the working branch first (before step 3), so a code fix pushed there (for
+   example a `pom.xml` dependency) is included. Conflicts in harness files
+   (`.harness/`, the story folder) are settled automatically. A conflict in any
+   other file stops the resume and lists two options: merge the base into
+   `harness-wip/<feature>` yourself and push, or set
+   `discard_code_on_resume: true` for a clean code run from the base, which
+   keeps every manual change made there.
+
+### Where the code PR goes (pr_target_pattern)
+
+With `pr_target_pattern` set in the caller workflow (e.g. `feature/*`), code PRs
+(build, unit-test) go to the branch the story branch was created from, found at
+the start of the run: of the matching branches, the one sharing the most recent
+commit with the story branch. The story branch stays the harness workspace and
+is never merged up, so `stories/`, `.harness/config.yaml`, `repo_list.yaml` and
+the analysis document never reach feature or master. The PR carries the run's
+code and any code fix pushed on the story branch. Analysis PRs still go to the
+story branch. When no branch matches or two match equally, the run stops before
+any model call and asks for `pr_target` on the run form. Unset: code PRs go to
+the story branch, as before.
 
 ### Answering clarifications, and learning from the answers
 

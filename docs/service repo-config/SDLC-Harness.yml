@@ -11,8 +11,16 @@ on:
         required: true
         type: string
       base:
-        description: "Story branch: the harness reads the story, config and code from it and opens its PR into it *"
+        description: "Story branch: the harness reads the story, config and code from it. Analysis PRs go into it; code PRs go to the feature branch it was created from *"
         required: true
+        type: string
+      pr_target:
+        description: "Leave blank. Only if the run says it cannot tell: the feature branch the code PR should go to"
+        # Found automatically from pr_target_pattern below (the branch the
+        # story branch was created from). Fill this only when the run stops
+        # with "PR target unclear" or "No PR target found".
+        required: false
+        default: ""
         type: string
       mode:
         description: "build = make the change and open a code PR. bug-analysis = bug-fix analysis only: opens a PR with one root-cause and impact document for review, no code change. story-analysis = for a story that may span several repos: opens a PR with one document (repos, files per repo, build order, ACs per repo) that becomes each repo's build story, no code change. unit-test = add unit tests to existing code until the coverage target is met: opens a PR with test files only."
@@ -33,12 +41,15 @@ on:
         # sprint task id. A story file named for it (stories/<feature_id>.md),
         # if present, is passed to the test author as task notes.
       resume:
-        description: "Continue a halted run. Make every fix on the story branch only (story, attachments, .harness/config.yaml) — never on harness-wip/<feature_id>."
+        description: "Continue a halted run. Make every fix on the story branch only (story, attachments, .harness/config.yaml, code fixes) — never on harness-wip/<feature_id>."
         # A resume takes the story, attachments and .harness/config.yaml from the
         # story branch. With discard_code_on_resume: true (config default) a run
         # that halted at coding or later re-enters at coding and redoes the code
-        # from the approved plan; set it false on the story branch to keep the
-        # code and re-enter where the run halted.
+        # from the approved plan, starting from the latest story branch; set it
+        # false on the story branch to keep the code and re-enter where the run
+        # halted. Either way a code fix pushed to the story branch is included:
+        # with false the latest story branch is merged into the run's code, and
+        # a conflict stops the resume with the options.
         required: false
         default: false
         type: boolean
@@ -104,6 +115,14 @@ jobs:
     with:
       feature_id: ${{ inputs.feature_id }}
       base: ${{ inputs.base }}
+      # Code PRs (build, unit-test) go to the branch matching this pattern that
+      # the story branch was created from, e.g. feature/MPBASE_Sprint-190_Jan.
+      # The story branch is never merged up, so stories/, .harness/ and the
+      # analysis document stay on it and never reach feature or master.
+      # Remove the line (or set "") to send code PRs to the story branch, as
+      # before. Needs an engine that has this input (retag v1 first).
+      pr_target_pattern: "feature/*"
+      pr_target: ${{ inputs.pr_target }}
       java-version: "17"     # used by backend (Maven) repos; harmless for frontend
       python-version: "3.13"
       node-version: "22"   # Node 20 is deprecated on GitHub runners

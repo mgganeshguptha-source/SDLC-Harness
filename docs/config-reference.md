@@ -236,7 +236,10 @@ only production code.
   `harness-wip-backup/<feature_id>`. Set `false` to keep the code and resume at a
   later phase with `start_phase` (e.g. unit_testing); a phase after coding is
   refused while this is `true`. Read from the base branch on every resume, so
-  change it there, never on `harness-wip/<feature_id>`.
+  change it there, never on `harness-wip/<feature_id>`. With `false`, the latest
+  base branch is merged into the run's code on resume; a conflict in a non-harness
+  file stops the resume with the options (merge it yourself on
+  `harness-wip/<feature_id>`, or set this to `true` for a clean code run).
 
 ## 9. Other repos
 

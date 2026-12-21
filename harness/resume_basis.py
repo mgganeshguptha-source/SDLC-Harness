@@ -30,6 +30,11 @@ branches). Now:
      working branch to harness-wip-backup/<feature> before the resume, so
      nothing is lost.
 
+  4. A CODE FIX ON BASE IS NEVER LEFT OUT. With discard off (or before coding
+     ran) the workflow merges the latest base into the working branch first;
+     a conflict in a non-harness file stops the resume via
+     merge_conflict_message() unless the code is being discarded.
+
 Carried over a discard: the run workspace (.harness/) and the context files
 (.github/story-context-files/). .github/copilot-instructions.md goes back to
 what the repo_instructions phase wrote (its snapshot); everything else,
@@ -306,6 +311,75 @@ def discard_code(run, repo: Path, base_ref: str, cfg, log=print) -> dict:
                     "restored": len(restored), "deleted": len(deleted)})
     run.code_discards = entries
     return {"restored": restored, "deleted": deleted, "base_commit": base_sha}
+
+
+# ----------------------------------------------------- base merge conflict
+# On every resume the workflow merges the latest base (story) branch into the
+# working branch before anything else ("Merge story branch into working
+# branch"). A conflict in a file the harness does not own is never settled
+# automatically: the merge is undone and the files are written, one per line,
+# to the file passed as --base-merge-conflict. resume.py then stops the resume
+# with merge_conflict_message(), unless the code is being discarded, which
+# rebuilds the tree from the base tip and makes the conflict irrelevant.
+
+def read_merge_conflict(path) -> list:
+    """Files the workflow could not merge from the base branch into the working
+    branch on this resume. [] when there was no conflict (no file, or empty)."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.is_file():
+        return []
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+
+def merge_conflict_message(base: str, feature_id: str, files: list) -> str:
+    """What the developer reads when the base branch and the run's code conflict
+    on a resume with discard_code_on_resume: false."""
+    wip = f"harness-wip/{feature_id}"
+    shown = files[:40]
+    listing = "\n".join(f"    - {f}" for f in shown)
+    if len(files) > len(shown):
+        listing += f"\n    ... and {len(files) - len(shown)} more"
+    add_list = " ".join(shown) if len(files) <= 10 else "<the files above>"
+    return (
+        f"RESUME STOPPED: your changes on '{base}' conflict with the code this run wrote\n"
+        f"\n"
+        f"Why\n"
+        f"  discard_code_on_resume is false, so the resume keeps the code the run\n"
+        f"  wrote on {wip} and merges the latest '{base}' into it. Your changes on\n"
+        f"  '{base}' and the run's code change the same lines in:\n"
+        f"{listing}\n"
+        f"  The harness does not guess which version is right.\n"
+        f"\n"
+        f"What to do (choose one)\n"
+        f"\n"
+        f"  Option A: resolve the conflict yourself and keep the run's code\n"
+        f"    git fetch origin\n"
+        f"    git checkout {wip}\n"
+        f"    git merge origin/{base}\n"
+        f"    # edit the files above and keep the lines you want, then:\n"
+        f"    git add {add_list}\n"
+        f"    git commit\n"
+        f"    git push origin {wip}\n"
+        f"    Then re-run with resume=true. The resume sees the merge is done and\n"
+        f"    continues where the run halted. This is the one case where a commit\n"
+        f"    on {wip} is expected.\n"
+        f"\n"
+        f"  Option B: clean run from your changes\n"
+        f"    Set  discard_code_on_resume: true  in .harness/config.yaml on\n"
+        f"    '{base}', push, and re-run with resume=true. The code this run wrote\n"
+        f"    is thrown away and coding is redone from the approved plan, starting\n"
+        f"    from the latest '{base}'. Every manual change you made on '{base}'\n"
+        f"    (for example a pom.xml dependency) is kept: the new code is built on\n"
+        f"    top of it, and it goes into the build PR with that code. Context,\n"
+        f"    design and the approved plan are kept; only coding and the phases\n"
+        f"    after it run again.\n"
+        f"\n"
+        f"Nothing was changed: {wip} is as it was before this resume (its copy is\n"
+        f"also saved as harness-wip-backup/{feature_id})."
+    )
 
 
 def _strip_execution_records(plan: Path) -> None:
