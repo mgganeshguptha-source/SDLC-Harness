@@ -44,11 +44,32 @@ on:
         type: string
       base:
         description: >-
-          Branch to run against and open the PR into (typically the story
-          branch). The story file, .harness/config.yaml and the code are read
-          from this branch, and the harness PR targets it. Blank falls back to
+          Branch to run against (typically the story branch). The story file,
+          .harness/config.yaml and the code are read from this branch, and
+          analysis PRs target it. Code PRs (build, unit-test) target it too
+          unless pr_target_pattern or pr_target is set. Blank falls back to
           the branch the caller was run from ("Use workflow from"), so callers
           should make this input required.
+        required: false
+        default: ""
+        type: string
+      pr_target_pattern:
+        description: >-
+          Branch name pattern(s), comma-separated, e.g. "feature/*". When set,
+          code PRs (build, unit-test) go to the matching branch the story
+          branch was created from, found automatically at the start of the run,
+          and the story branch is never merged up: its story, .harness/ files
+          and analysis stay there. The run stops before any model call if no
+          branch matches or two match equally. Set once per repo in the caller
+          workflow. Blank = code PRs go to the story branch, as before.
+        required: false
+        default: ""
+        type: string
+      pr_target:
+        description: >-
+          Optional override: the branch code PRs go to, e.g.
+          feature/MPBASE_Sprint-190_Jan. Use only when pr_target_pattern cannot
+          tell (the run says so). Blank = use pr_target_pattern.
         required: false
         default: ""
         type: string
@@ -126,8 +147,10 @@ on:
           takes the story, attachments and .harness/config.yaml from the base
           branch — make every fix THERE, never on harness-wip. With
           discard_code_on_resume: true (config default) a run that reached
-          coding redoes the code from the approved plan. Leave false for a
-          fresh run.
+          coding redoes the code from the approved plan, starting from the
+          latest base. With false the run's code is kept and the latest base is
+          merged into it; a conflict stops the resume with the options. Leave
+          false for a fresh run.
         required: false
         default: false
         type: boolean
@@ -333,6 +356,84 @@ jobs:
             echo "Base branch: $BASE"
           fi
 
+      # Where the CODE pull request goes (build, unit-test). With
+      # pr_target_pattern set, the branch the story branch was created from is
+      # found here, before any model call: of the branches matching the
+      # pattern, the one sharing the most recent commit with the story branch.
+      # The story branch then stays the harness's workspace (story,
+      # .harness/config.yaml, approved analysis, clarification answers) and is
+      # never merged up, so none of it reaches feature or master. Analysis PRs
+      # always go to the story branch: the build run reads the analysis there.
+      # Git does not record a branch's parent, so when nothing matches or two
+      # branches match equally the run stops and asks for pr_target instead of
+      # guessing.
+      - name: Resolve code PR target
+        working-directory: service
+        env:
+          INPUT_PR_TARGET: ${{ inputs.pr_target }}
+          PR_TARGET_PATTERN: ${{ inputs.pr_target_pattern }}
+        run: |
+          BASE="${HARNESS_RUN_BASE}"
+          MODE="${{ inputs.mode }}"
+          if [ "${{ inputs.resume }}" = "true" ] && [ -f .harness/run-state.json ]; then
+            MODE=$(python3 -c "import json;print(json.load(open('.harness/run-state.json')).get('mode') or 'build')" 2>/dev/null || echo build)
+          fi
+          case "$MODE" in
+            bug-analysis|story-analysis|analysis)
+              echo "Analysis run: its pull request goes to the story branch '$BASE'."
+              exit 0 ;;
+          esac
+          TARGET=""
+          if [ -n "$INPUT_PR_TARGET" ]; then
+            TARGET="$INPUT_PR_TARGET"
+            if ! git ls-remote --exit-code --heads origin "$TARGET" >/dev/null 2>&1; then
+              echo "::error title=PR target not found::pr_target '$TARGET' is not a branch in ${{ github.repository }}. Correct it, or leave it blank to find the branch automatically. The harness has not started."
+              exit 1
+            fi
+            echo "Code PR target: $TARGET (given on the run form)"
+          elif [ -n "$PR_TARGET_PATTERN" ]; then
+            git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+            BEST=""; BEST_MB=""; BEST_TS=-1; TIED=""
+            IFS=',' read -ra PATS <<< "$PR_TARGET_PATTERN"
+            for PAT in "${PATS[@]}"; do
+              PAT=$(echo "$PAT" | xargs)
+              [ -z "$PAT" ] && continue
+              while IFS= read -r REF; do
+                [ -z "$REF" ] && continue
+                NAME="${REF#origin/}"
+                [ "$NAME" = "$BASE" ] && continue
+                [ "$NAME" = "$BEST" ] && continue
+                case " $TIED " in *" $NAME "*) continue ;; esac
+                MB=$(git merge-base "origin/$BASE" "$REF" 2>/dev/null) || continue
+                TS=$(git show -s --format=%ct "$MB")
+                if [ "$TS" -gt "$BEST_TS" ]; then
+                  BEST="$NAME"; BEST_MB="$MB"; BEST_TS="$TS"; TIED=""
+                elif [ "$MB" = "$BEST_MB" ]; then
+                  TIED="$TIED $NAME"
+                fi
+              done < <(git for-each-ref --format='%(refname:short)' "refs/remotes/origin/$PAT")
+            done
+            if [ -z "$BEST" ]; then
+              echo "::error title=No PR target found::No branch matching '$PR_TARGET_PATTERN' shares history with the story branch '$BASE', so the harness cannot tell where the code PR should go. Create the story branch from the feature branch, or enter the branch in 'pr_target' on the run form. The harness has not started."
+              exit 1
+            fi
+            if [ -n "$TIED" ]; then
+              echo "::error title=PR target unclear::The story branch '$BASE' was created from a commit that these branches all share:$TIED $BEST. The harness will not guess. Enter the right one in 'pr_target' on the run form and run again. The harness has not started."
+              exit 1
+            fi
+            TARGET="$BEST"
+            echo "Code PR target: $TARGET (matches '$PR_TARGET_PATTERN'; shares commit $(git rev-parse --short "$BEST_MB") with '$BASE')"
+          else
+            echo "Code PR target: the story branch '$BASE' (pr_target_pattern not set)."
+            exit 0
+          fi
+          if [ "$TARGET" = "$BASE" ]; then
+            echo "pr_target is the story branch itself: the code PR goes to '$BASE'."
+            exit 0
+          fi
+          echo "HARNESS_PR_TARGET=$TARGET" >> "$GITHUB_ENV"
+          echo "The story branch '$BASE' stays the harness workspace (story, .harness/ files, analysis) and is not merged up."
+
       # A FRESH run force-pushes harness-wip/<feature> at its end, replacing
       # whatever was there. That is harmless when the branch holds only the
       # harness's own commits (a fresh run redoes that work), but the documented
@@ -410,6 +511,76 @@ jobs:
             echo "::error title=Backup failed::Could not push ${BACKUP}. The resume stops before changing anything; check that the token can push branches."
             exit 1
           fi
+
+      # Bring the story branch's latest changes into the working branch.
+      # Developers fix a halted run on the story (base) branch only. With
+      # discard_code_on_resume: true a run that reached coding is rebuilt from
+      # the base tip anyway (resume_basis.discard_code). Otherwise the working
+      # branch kept an old copy of the base, and a code fix made there (for
+      # example a pom.xml dependency) was silently left out (backlog #53).
+      # So every resume merges origin/<base> in here, while the checkout is
+      # still clean. Conflicts in harness-owned files are settled
+      # automatically: .harness/ keeps the run's copy, the story folder takes
+      # the base's. A conflict in any other file is never settled by the
+      # harness: the merge is undone and the files are listed for resume.py,
+      # which stops the resume with the developer's options, unless the code
+      # is being discarded anyway (then the conflict does not matter).
+      - name: Merge story branch into working branch (resume only)
+        if: inputs.resume
+        working-directory: service
+        run: |
+          BASE="${HARNESS_RUN_BASE}"
+          MARK="$RUNNER_TEMP/base-merge-conflict.txt"
+          rm -f "$MARK"
+          if ! git fetch -q origin "$BASE"; then
+            echo "::error title=Base not fetched::Could not fetch '$BASE'. A resume merges the story branch into the working branch, so it cannot continue."
+            exit 1
+          fi
+          git config user.name "harness-bot"
+          git config user.email "harness-bot@users.noreply.github.com"
+          if git merge-base --is-ancestor "origin/$BASE" HEAD; then
+            echo "The working branch already has everything on '$BASE': nothing to merge."
+            exit 0
+          fi
+          echo "Commits on '$BASE' the working branch does not have yet:"
+          git log --max-count=40 --format='  %h %an: %s' "HEAD..origin/$BASE"
+          if git merge --no-ff --no-edit -m "Harness: merge $BASE into the working branch (resume)" "origin/$BASE" > "$RUNNER_TEMP/base-merge.log" 2>&1; then
+            echo "Merged '$BASE' into the working branch. Files it brought in:"
+            git diff --name-only HEAD^1 HEAD | sed 's/^/  /'
+            exit 0
+          fi
+          CONFLICTED=$(git diff --name-only --diff-filter=U)
+          if [ -z "$CONFLICTED" ]; then
+            cat "$RUNNER_TEMP/base-merge.log"
+            git merge --abort 2>/dev/null || true
+            echo "::error title=Merge failed::Could not merge '$BASE' into the working branch (git output above). Nothing was changed."
+            exit 1
+          fi
+          CODE=""
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              .harness/*) SIDE="--ours" ;;
+              stories/*|.github/story-context-files/*) SIDE="--theirs" ;;
+              *) CODE="${CODE}${f}"$'\n'; continue ;;
+            esac
+            if git checkout "$SIDE" -- "$f" 2>/dev/null; then
+              git add -f -- "$f"
+            else
+              git rm -q -f -- "$f" 2>/dev/null || true
+            fi
+            echo "  settled automatically ($SIDE): $f"
+          done <<< "$CONFLICTED"
+          if [ -z "$CODE" ]; then
+            git commit -q --no-edit
+            echo "Merged '$BASE' into the working branch (conflicts only in harness files, settled automatically)."
+            exit 0
+          fi
+          git merge --abort
+          printf '%s' "$CODE" > "$MARK"
+          echo "Files changed on both '$BASE' and the working branch (the merge was undone):"
+          sed 's/^/  /' "$MARK"
+          echo "What happens next is decided in 'Rewind state': if the code is discarded this does not matter; otherwise the resume stops with the options."
 
       # The developer edits ONLY the base (story) branch. Take the files they
       # own under .harness/ from there, over the working branch's copies, so a
@@ -737,6 +908,9 @@ jobs:
           if [ -f ../../service/.harness/config.before-refresh.yaml ]; then
             ARGS+=(--config-before ../../service/.harness/config.before-refresh.yaml)
           fi
+          # Written by "Merge story branch into working branch" when the base
+          # and the run's code conflict; resume.py stops unless it discards.
+          ARGS+=(--base-merge-conflict "$RUNNER_TEMP/base-merge-conflict.txt")
           python resume.py "${ARGS[@]}"
 
       # Story attachments: OCR so the input guard can scan images for PII.
@@ -1079,6 +1253,20 @@ jobs:
             exit 0
           fi
 
+          # CODE PR TARGET (pr_target_pattern / pr_target, resolved at the start
+          # of the run). When set, the code PR goes to that branch (e.g. the
+          # sprint feature branch) and the story branch stays the harness
+          # workspace, never merged up. The PR branch is cut from the target and
+          # takes every file the working branch changed since it split from the
+          # target: the run's code AND any code fix the developer pushed on the
+          # story branch, minus the harness paths (the whole story folder root
+          # included). Unset: the PR goes to the story branch, as before.
+          STORY_BRANCH="$PR_BASE"
+          if [ -n "${HARNESS_PR_TARGET:-}" ]; then
+            PR_BASE="$HARNESS_PR_TARGET"
+            echo "Code PR goes to '$PR_BASE'; the story branch '$STORY_BRANCH' is not merged up."
+          fi
+
           # MULTI-MODULE SAFE. The previous version copied only a ROOT src/ and
           # docs/ onto the PR branch. In a multi-module repo (code under
           # <module>/src/...) that copied nothing, so the PR came out empty.
@@ -1108,6 +1296,15 @@ jobs:
                 ':(exclude)docs' ':(exclude)artifacts'
                 ':(exclude).github/skills' ':(exclude).github/instructions'
                 ':(exclude).github/story-context-files' ":(exclude)$ATT_DIR")
+          # PR to the target branch: the diff spans the whole story branch, so
+          # leave out the story folder root (e.g. stories/), not only this
+          # story's folder.
+          if [ "$PR_BASE" != "$STORY_BRANCH" ]; then
+            ATT_ROOT="${ATT_DIR%/"$FEATURE"}"
+            if [ -n "$ATT_ROOT" ] && [ "$ATT_ROOT" != "$ATT_DIR" ]; then
+              EXCL+=(":(exclude)$ATT_ROOT")
+            fi
+          fi
           git diff -z --name-only --diff-filter=ACMRT "$MB" "$WIP_SHA" -- . "${EXCL[@]}" > "$WORKTREE/changed"
           # EXCEPT the decision records (config decisions_dir, default
           # docs/decisions): they must merge with the code, because the next
@@ -1156,6 +1353,9 @@ jobs:
           PR_BODY="$WORKTREE/pr-body.md"
           PR_TITLE="Harness: $FEATURE"
           if [ "$MODE" = "unit-test" ]; then PR_TITLE="Harness unit tests: $FEATURE"; fi
+          if [ "$PR_BASE" != "$STORY_BRANCH" ] && [ -f "$PR_BODY" ]; then
+            printf '\n---\nStory branch: `%s` (story and harness inputs; not merged up). This PR goes to `%s`.\n' "$STORY_BRANCH" "$PR_BASE" >> "$PR_BODY"
+          fi
           if [ -f "$PR_BODY" ]; then
             gh pr create --title "$PR_TITLE" --body-file "$PR_BODY" --base "$PR_BASE" --head "$BRANCH" \
               && echo "pr_raised=true" >> "$GITHUB_OUTPUT" || { echo "PR create skipped"; echo "pr_raised=false" >> "$GITHUB_OUTPUT"; }
@@ -1292,4 +1492,4 @@ jobs:
             echo "::notice title=How to continue::The code on '$BASE' does not build before any change by the harness, so no AI phase ran and there is nothing to resume. Fix the build on '$BASE', then start a FRESH run (resume=false)."
             exit 0
           fi
-          echo "::notice title=How to resume::This run halted. Make every change on branch '$BASE' (this run's base) only — the story, its attachments, .harness/config.yaml — never on harness-wip/${{ inputs.feature_id }}. Then re-run this workflow with resume=true (base blank or '$BASE'). The phases that already passed will not re-run. With discard_code_on_resume: true (the default) a run that reached coding redoes the code from the approved plan; the previous working branch is kept as harness-wip-backup/${{ inputs.feature_id }}."
+          echo "::notice title=How to resume::This run halted. Make every change on branch '$BASE' (this run's base) only — the story, its attachments, .harness/config.yaml — never on harness-wip/${{ inputs.feature_id }}. Then re-run this workflow with resume=true (base blank or '$BASE'). The phases that already passed will not re-run. With discard_code_on_resume: true (the default) a run that reached coding redoes the code from the approved plan, starting from the latest '$BASE'. With false the code is kept and the latest '$BASE' is merged into it; if the two conflict the resume stops and lists the options. The previous working branch is kept as harness-wip-backup/${{ inputs.feature_id }}."

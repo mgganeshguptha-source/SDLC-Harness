@@ -26,6 +26,9 @@ and calls this module, which rewinds the state and hands back to autorun.
 With discard_code_on_resume: true (the default) a run that reached coding
 re-enters at coding with the code it wrote put back to the base version, so a
 bad attempt is redone from the approved plan instead of fixed by hand.
+With false the code is kept; the workflow merges the latest base into the
+working branch first, so a fix the developer pushed there is included. If the
+two conflict, the resume stops with the options (merge_conflict_message).
 
 WHY THE COUNTERS MUST BE RESET
 A run halts at code_review precisely because review_attempts hit its cap. Resuming
@@ -249,6 +252,11 @@ def main(argv=None) -> int:
                     help="Git ref of the base (story) branch, e.g. origin/PM_Sep. "
                          "The story and attachments are refreshed from it, and "
                          "the code is discarded back to it.")
+    ap.add_argument("--base-merge-conflict", default=None,
+                    help="File listing the files the workflow could not merge "
+                         "from the base branch into the working branch on this "
+                         "resume (one per line). The resume stops on a conflict "
+                         "unless the code is being discarded.")
     ap.add_argument("--config-before", default=None,
                     help="The working branch's config.yaml before the workflow "
                          "replaced it with the base copy; used to report changes "
@@ -271,7 +279,8 @@ def main(argv=None) -> int:
 
     # The config now comes from the base branch: a broken file must stop the
     # resume, not run it on the built-in defaults.
-    from resume_basis import (config_yaml_problem, discard_code, read_config_dict,
+    from resume_basis import (config_yaml_problem, discard_code, merge_conflict_message,
+                              read_config_dict, read_merge_conflict,
                               report_config_changes)
     problem = config_yaml_problem(harness_dir)
     if problem:
@@ -317,7 +326,41 @@ def main(argv=None) -> int:
             print(f"  [resume] '{code_phase}' has not run yet — no code to discard")
     elif code_phase:
         print("  [resume] discard_code_on_resume is false — the code on the "
-              "working branch is kept as it is")
+              "working branch is kept, with the latest base branch merged into it")
+
+    # The workflow merged the latest base into the working branch before this
+    # step. A conflict in a file the harness does not own was left unmerged.
+    conflict = read_merge_conflict(args.base_merge_conflict)
+    if conflict:
+        base_name = (args.base_ref or "")
+        if base_name.startswith("origin/"):
+            base_name = base_name[len("origin/"):]
+        base_name = base_name or getattr(run, "base_branch", "") or "the story branch"
+        if do_discard:
+            print(f"  [resume] the latest '{base_name}' conflicts with the run's code in "
+                  f"{len(conflict)} file(s) — no action needed: the code is discarded "
+                  f"and rebuilt from '{base_name}', so your changes there are the "
+                  f"starting point")
+        else:
+            msg = merge_conflict_message(base_name, run.feature_id, conflict)
+            print(f"::error title=Story branch conflicts with the run's code::"
+                  f"Your changes on '{base_name}' and the code this run wrote change "
+                  f"the same lines in {len(conflict)} file(s). Option A: merge "
+                  f"origin/{base_name} into harness-wip/{run.feature_id} yourself, "
+                  f"push, resume. Option B: set discard_code_on_resume: true on "
+                  f"'{base_name}' and resume (your manual changes are kept). "
+                  f"Details in the log.")
+            print(msg)
+            import os
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                try:
+                    with open(summary, "a", encoding="utf-8") as fh:
+                        fh.write("### Resume stopped: story branch conflicts with the run's code\n\n")
+                        fh.write("```\n" + msg + "\n```\n")
+                except OSError:
+                    pass
+            return 2
 
     rewind(run, target)
 
