@@ -419,7 +419,9 @@ table.types td,table.types th{padding:9px 12px}
 table.types tr.total td{font-weight:bold;border-top:2px solid var(--axis)}
 table.types td.lab{color:var(--ink);font-weight:bold;white-space:nowrap}
 #vTypes th,#vTrend th{white-space:normal;vertical-align:bottom}
-#vTiles{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
+#vTiles{grid-template-columns:repeat(auto-fit,minmax(330px,1fr))}
+#vTiles b{white-space:nowrap}
+#vTypes td.n,#vTrend td.n,#vItems td.n{white-space:nowrap}
 #vItems{font-size:12.5px} #vItems th,#vItems td{padding:7px 8px}
 table.types td.lab small,table.types td small{display:block;font-weight:normal;color:var(--muted);font-size:12px}
 button.cnt{font:inherit;color:var(--accent);background:none;border:0;padding:2px 6px;margin:-2px -6px;border-radius:4px;cursor:pointer;font-variant-numeric:tabular-nums;text-decoration:underline;text-decoration-color:var(--axis);text-underline-offset:3px}
@@ -854,7 +856,9 @@ function render(){
 }
 
 // ---------- Value & KPIs tab ----------
-const hrs=h=>h==null?'—':(Math.round(h*10)/10).toLocaleString('en-US')+' h';
+// Hours as "45 min", "1 h 30 min", "12 h" (negative when the harness took longer).
+const hrs=h=>{if(h==null)return '—';const neg=h<0,m=Math.round(Math.abs(h)*60),H=Math.floor(m/60),M=m%60;
+  const t=H&&M?num0(H)+' h '+M+' min':(H?num0(H)+' h':M+' min');return (neg&&m?'−':'')+t};
 const num0=n=>Number(n).toLocaleString('en-US');
 const big=n=>n==null?'—':(n>=1e9?f1(n/1e9)+' B':n>=1e6?f1(n/1e6)+' M':n>=1e3?f1(n/1e3)+' K':num0(n));
 let RATE=META.rate;
