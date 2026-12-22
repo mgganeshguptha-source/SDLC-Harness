@@ -21,6 +21,9 @@ The file is mandatory on a fresh run, like the story. `repos: []` is valid and
 means no other repo is needed. A resume does not require it: a run that started
 before this file existed has none on its working branch.
 
+At the start of a run repo_list_check.py asks the server whether each repo and
+branch exists: an analysis run halts on a wrong one, a build run warns.
+
 THE FLOW
 1. The context phase sees the list. When it needs one of them, it writes
        REFERENCE REPO NEEDED: <repo> — <why>
@@ -199,16 +202,25 @@ def _clone_env(server: str) -> dict:
     return env
 
 
+def server_url() -> str:
+    return os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+
+
+def full_name(entry: RepoEntry) -> str:
+    """owner/repo; the running repo's owner when the entry names none."""
+    if "/" in entry.name:
+        return entry.name
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
+    if not owner:
+        raise RuntimeError(f"{entry.name} has no owner: write it as owner/repo")
+    return f"{owner}/{entry.name}"
+
+
 def clone(entry: RepoEntry, repo_root) -> str:
     """Shallow-clone `entry` and return its commit. Raises RuntimeError with a
     message the developer can act on; it never contains the token."""
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
-    full = entry.name
-    if "/" not in full:
-        owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
-        if not owner:
-            raise RuntimeError(f"{entry.name} has no owner: write it as owner/repo")
-        full = f"{owner}/{full}"
+    server = server_url()
+    full = full_name(entry)
     dest = clone_path(repo_root, entry.name)
     shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)

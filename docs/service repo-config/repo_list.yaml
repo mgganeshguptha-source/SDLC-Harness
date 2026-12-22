@@ -14,6 +14,10 @@
 # reference_repos_max_analysis, default 5). They are NOT scanned for PII or
 # secrets, so list only repos approved for this use.
 #
+# Every repo and branch here is checked when a run starts. Names are
+# case-sensitive. A wrong one stops a bug or story analysis, even if that repo
+# would not have been needed; a build run only warns.
+#
 # purpose: what the repo owns and calls, in the names used in code (APIs,
 # collections, services). The phases pick repos from this line alone. To draft
 # it from the code, run the SDLC-Repo-Purpose workflow
