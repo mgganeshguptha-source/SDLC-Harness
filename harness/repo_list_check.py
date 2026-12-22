@@ -21,6 +21,10 @@ does still halts at the clone, as before.
 
 A name that is a tag is accepted, because the clone accepts it too.
 
+CONFIG: `repo_list_check: false` in .harness/config.yaml turns the check off
+(default true). The run then halts only when it needs a listed repo and cannot
+clone it (state_machine._reference_halt).
+
 Run:  python repo_list_check.py --repo ../../service --mode bug-analysis
       python repo_list_check.py --repo ../../service --resume   (mode from run-state.json)
 """
@@ -169,6 +173,11 @@ def main(argv=None) -> int:
 
     if mode == MODE_UNIT_TEST:
         print("[repo-list] unit-test mode reads no other repo — not checked.")
+        return 0
+    from config import HarnessConfig
+    if not HarnessConfig.load(root / ".harness").repo_list_check:
+        print("[repo-list] repo_list_check: false in .harness/config.yaml — not checked. "
+              "The run halts later if a listed repo it needs cannot be cloned.")
         return 0
     halts = mode == MODE_ANALYSIS
     try:

@@ -178,3 +178,30 @@ def test_workflow_runs_the_check_first_and_keeps_the_working_branch():
     assert not steps[at].get("continue-on-error")
     push = steps[names.index("Push working branch (always)")]
     assert "steps.repo_list_check.outcome != 'failure'" in push["if"]
+
+
+@pytest.mark.parametrize("value,checked", [
+    ("true", True), ("", True), ("false", False), ('"false"', False), ("off", False)])
+def test_config_switch(server, capsys, value, checked):
+    repo = _repo(server, "PM_Spe")
+    (Path(repo) / ".harness" / "config.yaml").write_text(f"repo_list_check: {value}\n")
+    assert _main(repo) == (1 if checked else 0)
+    assert ("not checked" in capsys.readouterr().out) is (not checked)
+
+
+def test_with_the_check_off_a_repo_that_cannot_be_cloned_still_halts(server):
+    """repo_list_check: false only moves the halt to the clone."""
+    import halt_gates as HG
+    from phases import phase_by_id
+    from test_analysis_mode import CLEAN_DOC, ScriptedExecutor, _run, _sm
+    repo = Path(_repo(server, "PM_Spe"))
+    hd = repo / ".harness"
+    (hd / "config.yaml").write_text("repo_list_check: false\n")
+    (hd / "bug-analysis.md").write_text(
+        CLEAN_DOC + "\nREFERENCE REPO NEEDED: acme/mpa — SOAP client\n")
+    run = _run()
+    assert _main(str(repo)) == 0
+    sm = _sm(ScriptedExecutor(doc=CLEAN_DOC), hd)
+    assert sm._reference_request(run, phase_by_id("bug_analysis"), 0) is True
+    assert run.status == "halted" and run.halt_gate == HG.REFERENCE_REPO
+    assert "PM_Spe" in run.halt_detail
