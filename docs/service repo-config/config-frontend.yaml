@@ -122,6 +122,7 @@ discard_code_on_resume: true             # resume of a run that reached coding: 
 # ----------------------------------------------------------- 9. Other repos (.harness/repo_list.yaml)
 reference_repos_max: 3                   # repos a build run may clone (context)
 reference_repos_max_analysis: 5          # repos an analysis run may clone (bug_analysis)
+repo_list_check: true                    # check listed repos/branches at the start; false = halt only when a needed one cannot be cloned
 
 # ----------------------------------------------------------- 10. Story attachments and input guard
 attachments_dir: "stories/{feature_id}"  # files next to the story; missing folder = none

@@ -831,6 +831,7 @@ jobs:
       # on a wrong one; build only warns; unit-test mode reads no other repo and
       # is not checked. A network fault only warns. A resume uses the mode in the
       # run's own state and the list just taken from the base branch.
+      # Off with `repo_list_check: false` in .harness/config.yaml.
       - name: Check listed repos and branches
         id: repo_list_check
         working-directory: engine/harness

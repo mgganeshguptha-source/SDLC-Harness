@@ -16,7 +16,8 @@
 #
 # Every repo and branch here is checked when a run starts. Names are
 # case-sensitive. A wrong one stops a bug or story analysis, even if that repo
-# would not have been needed; a build run only warns.
+# would not have been needed; a build run only warns. To turn this off, set
+# `repo_list_check: false` in .harness/config.yaml.
 #
 # purpose: what the repo owns and calls, in the names used in code (APIs,
 # collections, services). The phases pick repos from this line alone. To draft

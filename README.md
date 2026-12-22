@@ -105,7 +105,9 @@ story analysis halts and lists every wrong entry with the closest branch name,
 even for a repo the analysis might not have needed. A build run only warns: it
 halts later, at the clone, if it needs that repo. Unit-test mode reads no other
 repo and is not checked. If the server cannot be reached (after one retry) the
-run continues with a warning.
+run continues with a warning. Set `repo_list_check: false` in
+`.harness/config.yaml` to turn the check off (default `true`); the run then
+halts only when it needs a listed repo and cannot clone it.
 
 What the harness does after the phase, in code (`analysis.py`):
 

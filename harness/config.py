@@ -232,6 +232,14 @@ def _unverifiable_handling(data: dict) -> str:
     return UNVERIFIABLE_HANDLING[0]
 
 
+def _switch(value, default: bool) -> bool:
+    """An on/off setting. Empty means the default; a quoted "false" is off
+    (bool("false") would be True)."""
+    if value is None or str(value).strip() == "":
+        return default
+    return str(value).strip().lower() not in ("false", "no", "off", "0")
+
+
 @dataclass
 class HarnessConfig:
     # Command to run tests. {test_filter} is substituted (or removed) at runtime.
@@ -262,6 +270,11 @@ class HarnessConfig:
     # files it opens, so the limit bounds clone time and phase time, not tokens.
     reference_repos_max: int = 3
     reference_repos_max_analysis: int = 5
+    # Start-of-run check that every repo and branch in .harness/repo_list.yaml
+    # exists (repo_list_check.py): analysis runs halt on a wrong one, build runs
+    # warn. False: no check; the run halts later if a repo it needs cannot be
+    # cloned (gate reference_repo).
+    repo_list_check: bool = True
     # Bug analysis: after this many halts on open questions in one run, the next
     # attempt publishes the document even if it still cannot decide (verdict
     # 'Not established', final form: open causes and the evidence that would
@@ -795,6 +808,7 @@ class HarnessConfig:
                                                     cls.reference_repos_max) or 0)),
             reference_repos_max_analysis=max(0, int(data.get(
                 "reference_repos_max_analysis", cls.reference_repos_max_analysis) or 0)),
+            repo_list_check=_switch(data.get("repo_list_check"), cls.repo_list_check),
             analysis_max_clarification_rounds=max(0, int(data.get(
                 "analysis_max_clarification_rounds",
                 cls.analysis_max_clarification_rounds) or 0)),
