@@ -826,6 +826,22 @@ jobs:
       - name: Install harness dependencies
         run: pip install -r engine/requirements.txt
 
+      # Every repo and branch in .harness/repo_list.yaml must exist on the server
+      # (git ls-remote; no clone, no credits). bug-analysis / story-analysis HALT
+      # on a wrong one; build only warns; unit-test mode reads no other repo and
+      # is not checked. A network fault only warns. A resume uses the mode in the
+      # run's own state and the list just taken from the base branch.
+      - name: Check listed repos and branches
+        id: repo_list_check
+        working-directory: engine/harness
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          HARNESS_BASE_BRANCH: ${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}
+          RUN_MODE: ${{ inputs.mode }}
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/engine/harness"
+          python repo_list_check.py --repo ../../service --mode "$RUN_MODE" ${{ inputs.resume && '--resume' || '' }}
+
       - name: Install GitHub Copilot CLI
         run: npm install -g @github/copilot
 
@@ -1007,8 +1023,10 @@ jobs:
       # lineage instead of racing on separate branches.
       - name: Push working branch (always)
         # Never after the manual-changes guard stopped the run: pushing would
-        # overwrite the very commits it protected.
-        if: always() && hashFiles('engine/harness/run.py') != '' && steps.wip_guard.outcome != 'failure'
+        # overwrite the very commits it protected. Nor after the repo list check
+        # stopped it: nothing ran, and a push would replace an earlier run's
+        # resume state with none.
+        if: always() && hashFiles('engine/harness/run.py') != '' && steps.wip_guard.outcome != 'failure' && steps.repo_list_check.outcome != 'failure'
         working-directory: service
         env:
           GH_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
@@ -1488,6 +1506,10 @@ jobs:
           # halt gets its own instruction instead of the resume one.
           GATE=$(python3 -c "import json; print(json.load(open('service/.harness/run-state.json')).get('halt_gate') or '')" 2>/dev/null || echo "")
           BASE="${{ env.HARNESS_RUN_BASE || inputs.base || github.ref_name }}"
+          if [ "${{ steps.repo_list_check.outcome }}" = "failure" ]; then
+            echo "::notice title=How to continue::A repo or branch in .harness/repo_list.yaml is wrong (see 'Check listed repos and branches'). No AI phase ran. Fix the file on '$BASE', then start this run again with the same inputs (resume=${{ inputs.resume }})."
+            exit 0
+          fi
           if [ "$GATE" = "baseline_build" ]; then
             echo "::notice title=How to continue::The code on '$BASE' does not build before any change by the harness, so no AI phase ran and there is nothing to resume. Fix the build on '$BASE', then start a FRESH run (resume=false)."
             exit 0

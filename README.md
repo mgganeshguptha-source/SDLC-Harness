@@ -98,6 +98,15 @@ tokens: the prompt carries only repo names and paths, and the model reads only
 the files it opens. Give `bug_analysis` enough `phase_timeouts` for the second
 pass.
 
+**Repo list check.** Before any model call, on fresh runs and resumes, the
+harness asks the server whether every repo and branch in `repo_list.yaml`
+exists (`repo_list_check.py`; `git ls-remote`, no clone, no credits). A bug or
+story analysis halts and lists every wrong entry with the closest branch name,
+even for a repo the analysis might not have needed. A build run only warns: it
+halts later, at the clone, if it needs that repo. Unit-test mode reads no other
+repo and is not checked. If the server cannot be reached (after one retry) the
+run continues with a warning.
+
 What the harness does after the phase, in code (`analysis.py`):
 
 1. **Analysis gate.** An open `[NEEDS CLARIFICATION]` line in the document means
@@ -645,6 +654,7 @@ Flat package under `harness/`.
 | `release_scope.py` | Analysis mode: reads the bug report's Release PRs, fetches their files, flags fix files outside them in the document and PR; build mode: reads the reviewer's Approve / Reject decisions |
 | `repo_purpose.py` | Repo-purpose workflow: clones up to 3 repos, extracts facts from their code, asks Copilot for one `repo_list.yaml` purpose line each; job summary only |
 | `unit_tests_none.py` | `unit_tests: none`: repo with no unit-test set-up — skips unit_testing and coverage, prompt override, drops test-framework rows from the External Classes halt, PR note |
+| `repo_list_check.py` | Start of run: every repo and branch in `.harness/repo_list.yaml` must exist on the server; analysis runs halt on a wrong one, build runs warn, unit-test mode is not checked |
 | `reference_repos.py` | Reads `.harness/repo_list.yaml`; clones a listed repo when the context phase (build) or bug_analysis phase (analysis) asks for it, read-only, for that phase only; limit per run from `reference_repos_max` / `reference_repos_max_analysis` |
 | `plan_check.py` | The plan-path gate; after `prompt_steps`, verifies each planned path sits under a real package root before coding runs, halts on external classes the plan marks UNKNOWN or NEW_DEPENDENCY, and halts on `<placeholder>` file paths that match no existing file (a one-folder placeholder such as `properties/<env>/x.properties` that matches files is read as `*`) |
 | `stall_guard.py` | B9: spots a model request that never returns (open call + no event for `stall_timeout`), puts the files back and lets the phase run once more within its timeout |

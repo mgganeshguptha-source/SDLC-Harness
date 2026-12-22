@@ -245,6 +245,8 @@ only production code.
 
 Repos come from `.harness/repo_list.yaml`. The limits bound clone time and
 phase time, not tokens (README: reference repos).
+Every listed repo and branch is checked at the start of the run: a wrong one
+halts a bug or story analysis and only warns in a build run.
 
 ## 10. Story attachments and input guard
 
