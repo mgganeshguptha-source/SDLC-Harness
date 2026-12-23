@@ -2453,8 +2453,16 @@ class StateMachine:
         # ---- STORY CONTENT ----
         # The document becomes the build run's story: it must carry a suggested
         # code fix and acceptance criteria the reviewer can edit.
+        import release_scope as RS
         try:
             _ctext = doc.read_text(encoding="utf-8", errors="replace")
+            # The document is copied to other repos: name this one in its tags,
+            # tables and headings instead of "this repo".
+            _named = RS.name_this_repo(_ctext, RS.this_repository(self.repo_root))
+            if _named != _ctext:
+                doc.write_text(_named, encoding="utf-8")
+                _ctext = _named
+                self.log("  [analysis] 'this repo' replaced by the repository's name")
         except OSError:
             _ctext = ""
         _cprob = AN.content_problems(_ctext)
@@ -2475,7 +2483,6 @@ class StateMachine:
         # The harness, not the model, compares the fix's files with the files
         # the release's pull requests changed. Files outside them are flagged
         # in the document for the reviewer; a missing file list halts.
-        import release_scope as RS
         _scope = dict(getattr(run, "release_scope", None) or {})
         try:
             _cfgrs = _HCan.load(self.harness_dir, repo_root=self.repo_root)

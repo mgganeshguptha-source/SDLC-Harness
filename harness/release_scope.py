@@ -117,6 +117,59 @@ def norm_repo(cell: str, this_repo: str | None) -> str:
     return c
 
 
+_SELF = r"([`*]*)this\s+repo(?:sitory)?\1"
+_SELF_AC_TAG = re.compile(r"(\[\s*repo\s*:\s*)" + r"[`*]*this(?:\s+repo(?:sitory)?)?[`*]*"
+                          + r"(\s*\])", re.IGNORECASE)
+_SELF_CELL = re.compile(r"(?<=\|)(\s*)" + _SELF.replace(r"\1", r"\2") + r"(\s*)(?=\|)",
+                        re.IGNORECASE)
+_SELF_HEADING = re.compile(r"^(\s*#{1,6}\s+(?:.*\()?)" + _SELF.replace(r"\1", r"\2")
+                           + r"(\)?\s*)$", re.IGNORECASE)
+
+
+def is_self(name: str | None) -> bool:
+    """True for 'this repo' / 'this repository' / 'this' in place of a name."""
+    return re.sub(r"[`*]", "", name or "").strip().lower() in (
+        "this repo", "this repository", "this")
+
+
+def name_this_repo(text: str, repo: str | None) -> str:
+    """`text` with 'this repo' replaced by the repository's name wherever a
+    repository is NAMED: a [repo: ...] tag, a whole table cell, a heading. The
+    document is copied to other repositories, where 'this repo' would mean the
+    wrong one. Prose and code blocks are left alone. Unknown repo: unchanged."""
+    if not text or not repo:
+        return text
+    out, fence = [], False
+    for ln in text.split("\n"):
+        if ln.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence:
+            ln = _SELF_AC_TAG.sub(lambda m: m.group(1) + repo + m.group(2), ln)
+            if ln.lstrip().startswith("|"):
+                ln = _SELF_CELL.sub(
+                    lambda m: m.group(1) + m.group(2) + repo + m.group(2) + m.group(3), ln)
+            else:
+                ln = _SELF_HEADING.sub(
+                    lambda m: m.group(1) + m.group(2) + repo + m.group(2) + m.group(3), ln)
+        out.append(ln)
+    return "\n".join(out)
+
+
+def analysed_repo(text: str) -> str | None:
+    """The repo a published analysis was made in: what its 'this repo' means."""
+    m = _ANALYSED_REPO_RE.search(text or "")
+    return m.group(1).strip() if m else None
+
+
+def repo_name_rule(repo: str | None) -> str:
+    """Prompt text: the name the model must write for the repo it runs in."""
+    who = (f"This repository is `{repo}`: write that name"
+           if repo else "Write this repository's own owner/name")
+    return (f"NAME EVERY REPOSITORY. {who} wherever a repository is named (Repository "
+            f"columns, [repo: ...] tags, headings), never 'this repo'. The document is "
+            f"copied to other repositories, where 'this repo' would mean another one.\n")
+
+
 # ---------------------------------------------------------------- parsing
 
 def parse_line(story: str):
@@ -306,7 +359,7 @@ FILES_TABLE_RULE = (
     f"'### {FILES_HEADING}' as a table "
     f"| Repository | File | Change | Why this file must change |, one row per file "
     f"the recommended option creates or edits (tests included): the repository as "
-    f"owner/name or 'this repo', the path in backticks, repository-relative. If the "
+    f"owner/name (never 'this repo'), the path in backticks, repository-relative. If the "
     f"fix changes no file, write the single line 'None.' under the heading.\n"
 )
 
