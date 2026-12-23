@@ -231,7 +231,10 @@ plain text processing, no model): other repos' rows in tables with a Repository
 column, their `### <repo>` subsections of the Suggested implementation / code
 fix section, their `[repo: ...]`-tagged ACs and the Build order block are
 removed; the Contract dependencies and Repositories tables, the harness blocks
-and untagged ACs are kept. The harness's own checks still read the full
+and untagged ACs are kept. The document names every repository by its
+`owner/name`: the harness replaces "this repo" in `[repo: ...]` tags, table cells
+and headings before publishing, because the same file is read in other repos.
+The harness's own checks still read the full
 document. If the repo is unknown, only one repo is named, or no AC would be
 left for this repo, the full document is used. The log shows
 `[analysis-slice]` per phase.

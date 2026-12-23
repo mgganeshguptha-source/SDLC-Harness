@@ -28,7 +28,11 @@ The harness's own checks (fix location, release scope, contract row, AC
 placeholders) still read the FULL document (run.story): only the text the
 model is given is sliced. The full document stays in the story folder.
 
-Safe by default: the full document is returned unchanged when the repo is
+'this repo' in a repository tag, table cell or heading is first replaced by the
+name of the repo the analysis was made in (documents published before the
+harness did this at publish time).
+
+Safe by default: the full document is returned when the repo is
 unknown, the analysis names only one repo, no acceptance criterion would be
 left for this repo, or anything fails.
 """
@@ -57,10 +61,11 @@ def _same(a: str, b: str) -> bool:
 
 def for_repo(doc: str, this_repo: str | None) -> tuple[str, dict]:
     """(text the model gets, summary). summary["sliced"] is False — and the
-    text is the document unchanged — when no slicing was done; "reason" says
+    text is the whole document — when no slicing was done; "reason" says
     why. Never raises."""
     try:
-        return _for_repo(doc or "", this_repo)
+        doc = RS.name_this_repo(doc or "", RS.analysed_repo(doc) or this_repo)
+        return _for_repo(doc, this_repo)
     except Exception as e:                              # never block a run
         return doc, {"sliced": False, "reason": f"could not slice ({e})"}
 

@@ -1221,7 +1221,7 @@ def _story_analysis_prompt(story, analysis_file, src_main, src_test, followup,
         f"repository, then per file — what changes, where and why. Add code only "
         f"for a small piece whose exact logic matters (at most about 15 lines per "
         f"snippet). Then fill its 'Acceptance criteria' section: one '- AC-n "
-        f"[repo: <repository>]:' line per observable, testable result, every "
+        f"[repo: <owner/name>]:' line per observable, testable result, every "
         f"criterion tagged with the ONE repository that delivers it (split a "
         f"criterion that needs two repositories into one per repository); every "
         f"repository gets at least one. Cover every acceptance criterion of the "
@@ -1793,6 +1793,9 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
     _release_scope_block = ((_release_scope_prompt(getattr(run, "release_scope", None))
                              + FILES_TABLE_RULE) if phase.id == "bug_analysis" else "")
     if phase.id == "bug_analysis":
+        from release_scope import repo_name_rule, this_repository as _this_nm
+        _release_scope_block += repo_name_rule(_this_nm(Path(repo_root)))
+    if phase.id == "bug_analysis":
         # unit_tests: none in this repo or a cloned repo -> manual checks there.
         try:
             import unit_tests_none as _UTNa
@@ -1899,7 +1902,8 @@ def _phase_instruction(phase: Phase, run: RunState, repo_root: Path,
             f"more than 8 files, describe it per repo and component instead of per "
             f"file; the files table stays complete. Then fill its 'Acceptance "
             f"criteria' section (one '- AC-n:' line per observable, testable "
-            f"result; AC-1 is the bug itself no longer happening; then one per "
+            f"result, or '- AC-n [repo: <owner/name>]:' when the fix changes more "
+            f"than one repository; AC-1 is the bug itself no longer happening; then one per "
             f"regression item that must hold). Do not leave template text in "
             f"either section; the harness does not publish a document without them.\n"
             f"{_release_scope_block}"

@@ -65,7 +65,7 @@ def test_frontend_gets_only_its_part():
     assert "AC-2 [repo: dx_mpa_responsive]" in text and "AC-3: no member data" in text
     assert "| 1 | flag set |" not in text and "| 2 | banner shows |" in text
     # shared context kept whole
-    assert f"| {BE} | None |" in text and f"| this repo | {BE} |" in text
+    assert f"| {BE} | None |" in text and f"| {FE} | {BE} |" in text
     assert f"| {BE} | rxCoverage flag |" in text
     # harness blocks kept, build order dropped
     assert "harness:fix-repos" in text and "| `src/X.java` | Approve |" in text
@@ -98,7 +98,8 @@ def test_harness_checks_still_read_the_full_document():
 ])
 def test_full_document_when_slicing_is_not_safe(doc, repo, reason):
     text, st = SL.for_repo(doc, repo)
-    assert text == doc and not st["sliced"] and reason in st["reason"]
+    assert text in (doc, RS.name_this_repo(doc, FE))
+    assert not st["sliced"] and reason in st["reason"]
 
 
 def test_summary_line():

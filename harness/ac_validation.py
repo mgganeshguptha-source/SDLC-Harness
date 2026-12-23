@@ -186,6 +186,13 @@ def _repo_key(name: str) -> str:
     return n
 
 
+def _is_other(tag: str, key: str) -> bool:
+    """True when an AC's [repo: ...] tag names a repository other than `key`.
+    'this repo' names none: it is this repository's own criterion."""
+    from release_scope import is_self
+    return bool(tag and key) and not is_self(tag) and _repo_key(tag) != key
+
+
 def current_repo_name(repo_root: Path | None = None) -> str:
     """The repository this run builds: GITHUB_REPOSITORY in CI, else the origin
     remote's name, else the folder name. '' when none is known."""
@@ -249,7 +256,7 @@ def criteria_in(text: str, this_repo: str = "") -> list:
         if ac in withdrawn or ac in seen:
             continue
         seen.add(ac)
-        if tag and key and _repo_key(tag) != key:
+        if _is_other(tag, key):
             continue
         out.append((ac, _one_line(text[body:end])))
     return out
@@ -284,7 +291,10 @@ def _ac_section(text: str) -> tuple | None:
 
 def story_criteria(story: str, this_repo: str = "") -> list:
     """[(AC id, text)] of the story's Acceptance criteria section, this repo's only."""
-    sec = _ac_section(story or "")
+    from release_scope import analysed_repo, name_this_repo
+    # An analysis copied here from another repo: its 'this repo' is that repo.
+    story = name_this_repo(story or "", analysed_repo(story))
+    sec = _ac_section(story)
     return criteria_in(story[sec[0]:sec[1]], this_repo) if sec else []
 
 
@@ -431,7 +441,7 @@ def split_by_repo(acs: list, this_repo: str) -> tuple:
     here, elsewhere = [], {}
     key = _repo_key(this_repo)
     for ac, tag in acs:
-        if tag and key and _repo_key(tag) != key:
+        if _is_other(tag, key):
             elsewhere[ac] = tag
         else:
             here.append(ac)
